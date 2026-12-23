@@ -68,6 +68,15 @@ Shader "OutlineSmoothNormalsGenerator/Outline Built-in"
         //   会整体偏斜。请重新烘焙一次，或把本项手动改回 Object Space。
         [Enum(Object Space, 0, Tangent Space, 1)]
         _SmoothNormalSpace ("Smooth Normal Space", Float) = 1
+
+        // 描边强弱从哪里读：[0,1]，1 = 上面的 Outline Width，0 = 无描边。需与工具里选的一致。
+        //   With Normal：随平滑法线一起存（切线存储读 w，TEXCOORD 存储读 z）；
+        //                没画过强弱的数据恒为满宽。
+        //   Width Mask ：按 TEXCOORD0 采样下面贴图的 R 通道。
+        [Enum(With Normal, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4, Width Mask, 5)]
+        _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+        [NoScaleOffset]
+        _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
     }
 
     SubShader
@@ -91,9 +100,10 @@ Shader "OutlineSmoothNormalsGenerator/Outline Built-in"
             #pragma fragment OSN_OutlineFrag
 
             #include "UnityCG.cginc"
+            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
 
-            // Built-in 没有 SRP Batcher，描边这 6 个属性直接当普通 uniform 声明即可。
+            // Built-in 没有 SRP Batcher，描边这 7 个属性直接当普通 uniform 声明即可。
             OSN_OUTLINE_MATERIAL_FIELDS
 
             // 顶点输入输出与 vert / frag 全部来自共享模板。Demo 与用户项目走的是

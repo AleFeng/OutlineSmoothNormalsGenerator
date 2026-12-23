@@ -113,6 +113,8 @@ namespace OutlineSmoothNormalsGenerator
             else
                 EditorGUILayout.HelpBox(LocShaderGUI.SpaceNotApplicable, MessageType.None);
 
+            DrawStrength(matEditor, props, mode);
+
             EditorGUILayout.Space(8);
             matEditor.RenderQueueField();
         }
@@ -208,6 +210,58 @@ namespace OutlineSmoothNormalsGenerator
             }
 
             EditorGUILayout.HelpBox(hint, type);
+        }
+
+        /// <summary>
+        /// 描边强弱来源。自定义 Shader 默认不启用强弱，缺这个属性是正常情况，但要说清楚
+        /// 「画出来的强弱不会生效」以及怎么启用 —— 否则用户只会看到刷了没反应。
+        /// </summary>
+        private void DrawStrength(MaterialEditor me, MaterialProperty[] props, int mode)
+        {
+            var prop = FindProperty("_OutlineStrengthSrc", props, false);
+
+            EditorGUILayout.Space(8);
+            DrawHeader(LocShaderGUI.HeaderStrength);
+            if (prop == null)
+            {
+                EditorGUILayout.HelpBox(LocShaderGUI.StrengthNotEnabled, MessageType.Info);
+                return;
+            }
+            me.ShaderProperty(prop, LocShaderGUI.PropStrengthSrc);
+
+            // 下面的说明与冲突检查由三个属性共同决定，任一个在多选材质间不一致就没有统一结论。
+            var normalSrc = FindProperty("_SmoothNormalSrc", props, false);
+            var vc = FindProperty("_VCChannel", props, false);
+            if (prop.hasMixedValue || normalSrc?.hasMixedValue == true || vc?.hasMixedValue == true) return;
+
+            int src = (int)prop.floatValue;
+            if (src == 5)
+            {
+                var mask = FindProperty("_OutlineWidthMask", props, false);
+                if (mask != null)
+                    me.TexturePropertySingleLine(new GUIContent(LocShaderGUI.PropWidthMask), mask);
+                // 平滑法线存在 TEXCOORD0（mode 2）时，那里已不是贴图 UV，采样位置全是错的。
+                bool uvTaken = mode == 2;
+                EditorGUILayout.HelpBox(uvTaken ? LocShaderGUI.StrengthMaskUvConflict
+                                                : LocShaderGUI.StrengthHintMask,
+                                        uvTaken ? MessageType.Error : MessageType.Info);
+            }
+            else if (src == 0)
+            {
+                bool applies = mode != 0 && mode != 6;
+                EditorGUILayout.HelpBox(applies ? LocShaderGUI.StrengthHintWithNormal
+                                                : LocShaderGUI.StrengthNotApplicable, MessageType.None);
+            }
+            else
+            {
+                // 顶点色模式下方向占两个相邻通道：RG=0,1  GB=1,2  BA=2,3，起点即 _VCChannel。
+                int first = vc != null ? (int)vc.floatValue : 2;
+                int channel = src - 1;
+                bool conflict = mode == 0 && (channel == first || channel == first + 1);
+                EditorGUILayout.HelpBox(conflict ? LocShaderGUI.StrengthConflict
+                                                 : LocShaderGUI.StrengthHintVertexColor,
+                                        conflict ? MessageType.Error : MessageType.Info);
+            }
         }
 
         /// <summary>

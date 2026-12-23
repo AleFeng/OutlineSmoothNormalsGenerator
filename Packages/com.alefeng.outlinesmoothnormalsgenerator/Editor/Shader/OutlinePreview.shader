@@ -25,6 +25,8 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
         // 0 = 对象空间, 1 = 切线空间（与「存进哪个通道」正交）
         // 默认值与工具窗口一致；实际取值每帧由 UpdatePreviewOutlineMat 驱动。
         _NormalSpace    ("Normal Space",    Float)   = 1
+        // 描边强弱来源，取值与生产 Shader 的同名属性一致
+        _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
     }
 
     SubShader
@@ -58,6 +60,7 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
             float  _UVChannel;
             float  _VCChannel;
             float  _NormalSpace;
+            float  _OutlineStrengthSrc;
 
             struct appdata
             {
@@ -79,64 +82,46 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
             {
                 float4 pos  : SV_POSITION;
                 UNITY_FOG_COORDS(0)
+                float strength : TEXCOORD1;
             };
 
             v2f vert(appdata v)
             {
                 v2f o;
 
-                // ── 解码平滑法线（对象空间）──────────────────────────
-                float3 smoothNormalOS;
+                // 本文件的 _StorageMode（0=顶点色 / 1=切线 / 2=UV）与生产 Shader 的
+                // _SmoothNormalSrc 不是一套编号，先换算过去，之后全部走共享函数。
+                // 生产编号里 6 是顶点法线对照，故 TEXCOORD4 起要多跳一位。
                 int mode = (int)round(_StorageMode);
+                int ch   = (int)round(_UVChannel);
+                if (mode == 2) mode = ch < 4 ? ch + 2 : ch + 3;
 
-                if (mode == 0)
-                {
-                    smoothNormalOS = OSN_DecodeVertexColor(v.color, _VCChannel);
-                }
-                else if (mode == 1)
-                {
-                    // tangent.xyz 直接就是对象空间平滑法线
-                    smoothNormalOS = OSN_DecodeTangent(v.tangent);
-                }
-                else
-                {
-                    // 取整个 xyz 传进去只是为了不给这一处单开一套取值逻辑；
-                    // OSN_DecodeTexCoord 内部只用 xy（八面体坐标），z 会被编译器优化掉。
-                    int ch = (int)round(_UVChannel);
-                    float3 uvXYZ;
-                    if      (ch == 0) uvXYZ = v.uv0.xyz;
-                    else if (ch == 1) uvXYZ = v.uv1.xyz;
-                    else if (ch == 2) uvXYZ = v.uv2.xyz;
-                    else if (ch == 3) uvXYZ = v.uv3.xyz;
-                    else if (ch == 4) uvXYZ = v.uv4.xyz;
-                    else if (ch == 5) uvXYZ = v.uv5.xyz;
-                    else if (ch == 6) uvXYZ = v.uv6.xyz;
-                    else              uvXYZ = v.uv7.xyz;
-                    smoothNormalOS = OSN_DecodeTexCoord(uvXYZ);
-                }
+                float3 smoothNormalOS = OSN_GetSmoothNormalOS(
+                    mode, _NormalSpace, v.color, v.tangent,
+                    v.uv0.xyz, v.uv1.xyz, v.uv2.xyz, v.uv3.xyz,
+                    v.uv4.xyz, v.uv5.xyz, v.uv6.xyz, v.uv7.xyz,
+                    v.normal, _VCChannel);
 
-                // ── 存储空间还原 ────────────────────────────────────
-                // 这里不能调 OSN_ResolveSmoothNormalSpace：它的 mode 参数走的是生产
-                // Shader 的 _SmoothNormalSrc 编号（1=切线 / 6=顶点法线），与本文件
-                // _StorageMode 的编号（0=顶点色 / 1=切线 / 2=UV）不是一套。直接按本地
-                // 编号判断并调用底层的 OSN_TangentToObject，数学仍是同一份。
-                //
-                // 切线通道模式（mode==1）不参与：存进去的就是对象空间方向，且切线已被
-                // 数据占用、无基可重建。C# 侧也已把该情形的 _NormalSpace 强制置 0。
-                if (_NormalSpace > 0.5 && mode != 1)
-                    smoothNormalOS = OSN_TangentToObject(smoothNormalOS, v.normal, v.tangent);
+                // 预览不支持遮罩贴图（工具不知道材质上用的是哪张），按满宽处理。
+                float strength = OSN_GetOutlineStrength(
+                    _OutlineStrengthSrc, mode, v.color, v.tangent,
+                    v.uv0.xyz, v.uv1.xyz, v.uv2.xyz, v.uv3.xyz,
+                    v.uv4.xyz, v.uv5.xyz, v.uv6.xyz, v.uv7.xyz,
+                    1.0);
 
                 // 逆转置变换，正确处理非均匀缩放。
                 float3 normalWS = UnityObjectToWorldNormal(smoothNormalOS);
                 float4 clipPos  = UnityObjectToClipPos(v.vertex);
 
-                o.pos = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth, _OutlineWidthMode);
+                o.pos = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth * strength, _OutlineWidthMode);
+                o.strength = strength;
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
 
             fixed4 frag(v2f i) : SV_Target
             {
+                OSN_ClipZeroStrength(i.strength);
                 fixed4 col = _OutlineColor;
                 UNITY_APPLY_FOG(i.fogCoord, col);
                 return col;

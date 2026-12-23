@@ -15,6 +15,8 @@
 //    需要完全掌控顶点着色器时，最少只需两个函数：
 //      OSN_GetSmoothNormalOS(...)   解码 + 空间还原，拿到对象空间平滑法线
 //      OSN_ApplyOutlineOffset(...)  沿该方向外扩，得到最终裁剪坐标
+//    想支持逐顶点的描边强弱，再加一个：
+//      OSN_GetOutlineStrength(...)  取 [0,1] 强弱，乘到描边宽度上
 //
 //  包内共用方：
 //    - Shader/OutlinePassCommon.hlsl        描边 Pass 模板（URP / Built-in 共用主体）
@@ -39,14 +41,17 @@
 //  平滑法线始终是完整的三维方向，不做半球压缩：
 //
 //    顶点色     选定通道对 (8-bit × 2) ← 八面体编码，全球面双射
-//    切线       tangent.xyz (float × 3) ← 直接存，w 恒为 1
+//    切线       tangent.xyz (float × 3) ← 直接存，w 是描边强弱（默认 1）
 //    TEXCOORDn  uv.xy       (float × 2) ← 八面体编码，全球面双射
+//               uv.z        （可选）    ← 1 − 描边强弱
+//
+//  描边强弱是独立于方向的一个 [0,1] 标量，见 OSN_GetOutlineStrength。
 //
 //  ⚠ TEXCOORD 的格式在 1.7.0 变过一次：1.6.x 及更早存的是三分量 uv.xyz 原始方向。
 //    两种格式在 GPU 侧【无从分辨】—— 顶点装配会把缺失分量补 0，两分量数据
 //    与「z 恰好为 0」的三分量数据 xyz 逐位相同，任何判据都存在真实反例。
 //    因此没有任何自动兼容的余地：旧版烘的 TEXCOORD 数据必须重新烘焙。
-//    编辑器侧尚可用顶点属性的分量数（3 = 旧格式）给出提示，但那只是强信号
+//    编辑器侧尚可用顶点属性的分量数（3 且近似单位长 = 旧格式）给出提示，但那只是强信号
 //    而非判定 —— 网格合并会把维度统一取最大，别的把三分量方向写进 UV 的
 //    工具也会命中。
 //
@@ -86,10 +91,18 @@
 #define OSN_SPACE_OBJECT  0
 #define OSN_SPACE_TANGENT 1
 
+// ── 描边强弱来源：与材质 _OutlineStrengthSrc 一一对应 ─────────────────
+#define OSN_STRENGTH_WITH_NORMAL 0
+#define OSN_STRENGTH_VC_R        1
+#define OSN_STRENGTH_VC_G        2
+#define OSN_STRENGTH_VC_B        3
+#define OSN_STRENGTH_VC_A        4
+#define OSN_STRENGTH_MASK        5
+
 // ───────────────────────────────────────────────────────────────────────
 //  描边材质属性声明
 // ───────────────────────────────────────────────────────────────────────
-//  展开为描边所需的全部 6 个 uniform。**请把它粘进你自己的那个
+//  展开为描边所需的全部 6 个 uniform（启用描边强弱时为 7 个，见下）。**请把它粘进你自己的那个
 //  UnityPerMaterial 里**，而不是让本库另开一个：
 //
 //    CBUFFER_START(UnityPerMaterial)
@@ -106,15 +119,32 @@
 //  Built-in 管线没有 CBUFFER 概念，直接把这个宏放在 Pass 里当普通 uniform
 //  声明即可，同样可用。
 //
-//  这 6 个属性对应的 ShaderLab Properties 声明见 README「在游戏中使用描边」，
+//  这些属性对应的 ShaderLab Properties 声明见 README「在游戏中使用描边」，
 //  ShaderLab 不支持宏，那一段只能复制。
+//
+//  ── 启用描边强弱 ──────────────────────────────────────────────────────
+//  在 include 本文件【之前】写一行 #define OSN_OUTLINE_STRENGTH，并在 Properties
+//  里补上 _OutlineStrengthSrc 与 _OutlineWidthMask。用到本宏的【每个 Pass】都要
+//  定义它，否则各 Pass 的 CBUFFER 布局不一致。
+//
+//  默认关闭是刻意的：手写展开那 6 个字段、或自己写 vert / frag 的 Shader 升级后
+//  必须原样可用，也不该为没用到的功能付出 discard 的代价。
+//
+//  遮罩贴图 _OutlineWidthMask 不在宏里：贴图不能放进 CBUFFER，由两个 Pass
+//  适配层各自声明。
+#ifdef OSN_OUTLINE_STRENGTH
+    #define OSN_OUTLINE_STRENGTH_FIELD float _OutlineStrengthSrc;
+#else
+    #define OSN_OUTLINE_STRENGTH_FIELD
+#endif
 #define OSN_OUTLINE_MATERIAL_FIELDS \
     float4 _OutlineColor;           \
     float  _OutlineWidth;           \
     float  _OutlineWidthMode;       \
     float  _SmoothNormalSrc;        \
     float  _VCChannel;              \
-    float  _SmoothNormalSpace;
+    float  _SmoothNormalSpace;      \
+    OSN_OUTLINE_STRENGTH_FIELD
 
 // ───────────────────────────────────────────────────────────────────────
 //  八面体编码 —— 与 C# 侧 OutlineSmoothNormalsCodec 必须逐行一致
@@ -155,7 +185,7 @@ float3 OSN_DecodeVertexColor(float4 col, float vcChannel)
 
 // ── 切线解码：tangent.xyz 直接就是对象空间平滑法线 ─────────────────────
 // 不存在「切线基」这回事：写入器存的就是对象空间方向，解码只需归一化。
-// tangent.w 不参与，因此一整类符号错误从根上不存在。
+// tangent.w 不参与方向（它存的是描边强弱），因此一整类符号错误从根上不存在。
 float3 OSN_DecodeTangent(float4 tangentOS)
 {
     return normalize(tangentOS.xyz);
@@ -171,6 +201,27 @@ float3 OSN_DecodeTangent(float4 tangentOS)
 float3 OSN_DecodeTexCoord(float3 uv)
 {
     return OSN_OctDecode(uv.xy);
+}
+
+// ── 存储模式 → 对应的 TEXCOORD ────────────────────────────────────────
+//  方向（xy）与强弱（z）存在同一个通道里，必须选到同一个 —— 映射只写这一份。
+bool OSN_IsTexCoordMode(int m)
+{
+    return (m >= 2 && m <= 5) || (m >= 7 && m <= 10);
+}
+
+float3 OSN_SelectTexCoord(int m,
+                          float3 uv0, float3 uv1, float3 uv2, float3 uv3,
+                          float3 uv4, float3 uv5, float3 uv6, float3 uv7)
+{
+    if      (m == 2) return uv0;
+    else if (m == 3) return uv1;
+    else if (m == 4) return uv2;
+    else if (m == 5) return uv3;
+    else if (m == 7) return uv4;
+    else if (m == 8) return uv5;
+    else if (m == 9) return uv6;
+    else             return uv7;   // 10
 }
 
 // ── 按存储模式选择解码来源（运行时分支）─────────────────────────────────
@@ -193,17 +244,11 @@ float3 OSN_SelectSmoothNormalOS(float mode, float4 color, float4 tangentOS,
                                 float3 normalOS, float vcChannel)
 {
     int m = (int)round(mode);
-    if      (m == 1)  return OSN_DecodeTangent(tangentOS);
-    else if (m == 2)  return OSN_DecodeTexCoord(uv0);
-    else if (m == 3)  return OSN_DecodeTexCoord(uv1);
-    else if (m == 4)  return OSN_DecodeTexCoord(uv2);
-    else if (m == 5)  return OSN_DecodeTexCoord(uv3);
-    else if (m == 6)  return normalize(normalOS);          // 顶点法线（对照）
-    else if (m == 7)  return OSN_DecodeTexCoord(uv4);
-    else if (m == 8)  return OSN_DecodeTexCoord(uv5);
-    else if (m == 9)  return OSN_DecodeTexCoord(uv6);
-    else if (m == 10) return OSN_DecodeTexCoord(uv7);
-    else              return OSN_DecodeVertexColor(color, vcChannel);  // 0 = 顶点色（默认）
+    if (m == 1) return OSN_DecodeTangent(tangentOS);
+    if (m == 6) return normalize(normalOS);                // 顶点法线（对照）
+    if (OSN_IsTexCoordMode(m))
+        return OSN_DecodeTexCoord(OSN_SelectTexCoord(m, uv0, uv1, uv2, uv3, uv4, uv5, uv6, uv7));
+    return OSN_DecodeVertexColor(color, vcChannel);        // 0 = 顶点色（默认）
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -270,6 +315,51 @@ float3 OSN_GetSmoothNormalOS(float mode, float space, float4 color, float4 tange
                                         uv0, uv1, uv2, uv3, uv4, uv5, uv6, uv7,
                                         normalOS, vcChannel);
     return OSN_ResolveSmoothNormalSpace(n, space, mode, normalOS, tangentOS);
+}
+
+// ───────────────────────────────────────────────────────────────────────
+//  描边强弱：[0,1]，1 = 材质设定的宽度，0 = 无描边
+// ───────────────────────────────────────────────────────────────────────
+//  用法：把返回值乘到传给 OSN_ApplyOutlineOffset 的 width 上。
+//
+//  src 与材质 _OutlineStrengthSrc 一一对应：
+//    0     随法线存储（默认）：切线存储读 tangent.w，TEXCOORD 存储读同一通道的
+//          1 - z。顶点色存储与顶点法线对照没有多余分量可用，恒为 1。
+//    1..4  顶点色 R / G / B / A
+//    5     宽度遮罩贴图，由调用方采样后经 maskStrength 传入（本文件不碰贴图：
+//          两个管线的采样写法不同）
+//
+//  TEXCOORD 里存的是【1 - 强弱】而不是强弱本身：没画过强弱的数据只有两分量，
+//  顶点装配会把 z 补 0，解出来恰好是满宽，存量数据因此无需任何迁移。
+//
+//  tangent.w 取绝对值：负缩放、网格合并等流程会翻转它的符号（按手性处理），
+//  不该因此把描边抹掉。
+float OSN_GetOutlineStrength(float src, float mode, float4 color, float4 tangentOS,
+                             float3 uv0, float3 uv1, float3 uv2, float3 uv3,
+                             float3 uv4, float3 uv5, float3 uv6, float3 uv7,
+                             float maskStrength)
+{
+    int s = (int)round(src);
+    if (s == OSN_STRENGTH_VC_R) return saturate(color.r);
+    if (s == OSN_STRENGTH_VC_G) return saturate(color.g);
+    if (s == OSN_STRENGTH_VC_B) return saturate(color.b);
+    if (s == OSN_STRENGTH_VC_A) return saturate(color.a);
+    if (s == OSN_STRENGTH_MASK) return saturate(maskStrength);
+
+    int m = (int)round(mode);
+    if (m == 1) return saturate(abs(tangentOS.w));
+    if (OSN_IsTexCoordMode(m))
+        return saturate(1.0 - OSN_SelectTexCoord(m, uv0, uv1, uv2, uv3, uv4, uv5, uv6, uv7).z);
+    return 1.0;
+}
+
+// ── 裁掉强弱为 0 的描边（片元阶段）────────────────────────────────────
+//  光把宽度乘成 0 不够：描边 Pass 画的是背面，发片、裙摆这类开放面片从背后看时，
+//  前面没有正面遮挡，不外扩的背面照样会露出描边色。
+//  阈值是 8-bit 一档的一半，只吃掉真正的 0。
+void OSN_ClipZeroStrength(float strength)
+{
+    clip(strength - 0.5 / 255.0);
 }
 
 // ───────────────────────────────────────────────────────────────────────

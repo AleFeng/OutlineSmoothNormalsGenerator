@@ -7,7 +7,7 @@
 //  ★ 不要直接 include 本文件。请按管线选用现成的适配层：
 //      Shader/OutlinePassURP.hlsl       Universal RP
 //      Shader/OutlinePassBuiltIn.hlsl   Built-in RP
-//    两者都只是「定义两个变换宏 → include 本文件」，实际逻辑全在这里。
+//    两者都只是「定义几个管线相关的宏 → include 本文件」，实际逻辑全在这里。
 //    完整接入步骤（含可复制的 Properties 与 Pass）见各适配层头部与 README。
 //
 //  为什么拆成「共用主体 + 极薄适配层」：
@@ -17,11 +17,13 @@
 //    自然不该再犯一次。
 //
 //  ── 包含方需要先准备好两样东西 ────────────────────────────────────────
-//  1) 两个变换宏（适配层已代劳）：
+//  1) 两个变换宏与两个贴图宏（适配层已代劳）：
 //       OSN_OBJECT_TO_WORLD_NORMAL(n)  对象空间法线 → 世界空间（须走逆转置）
 //       OSN_OBJECT_TO_CLIP(p)          对象空间位置 → 裁剪空间
+//       OSN_DECLARE_WIDTH_MASK         声明 _OutlineWidthMask 贴图（仅启用描边强弱时用到）
+//       OSN_SAMPLE_WIDTH_MASK(uv)      在顶点阶段采样它的 R 通道（同上）
 //
-//  2) 描边的 6 个材质 uniform。用 OutlineSmoothNormals.hlsl 里的
+//  2) 描边的材质 uniform。用 OutlineSmoothNormals.hlsl 里的
 //     OSN_OUTLINE_MATERIAL_FIELDS 宏把它们拼进【你自己的】UnityPerMaterial，
 //     不要让本库另开一个 CBUFFER —— 那会让 SRP Batcher 静默失效。详见该宏注释。
 //
@@ -46,6 +48,17 @@
 // 相对路径 include：两个文件同在 Shader/ 下，因此无论本包是以 UPM 包安装、
 // 还是被整个拷进项目里，这条路径都成立。include 卫兵保证重复包含无害。
 #include "OutlineSmoothNormals.hlsl"
+
+// 描边强弱默认关闭，由包含方 #define OSN_OUTLINE_STRENGTH 启用（见
+// OutlineSmoothNormals.hlsl）。未启用时本模板与引入强弱之前完全一致。
+#ifdef OSN_OUTLINE_STRENGTH
+    // 自己写适配层的项目可能只定义了两个变换宏：此时不支持遮罩贴图，按满宽处理。
+    #ifndef OSN_SAMPLE_WIDTH_MASK
+        #define OSN_DECLARE_WIDTH_MASK
+        #define OSN_SAMPLE_WIDTH_MASK(uv) 1.0
+    #endif
+    OSN_DECLARE_WIDTH_MASK
+#endif
 
 // ── 顶点输入 ──────────────────────────────────────────────────────────
 // 八个 TEXCOORD 全部声明：平滑法线的存储来源由材质上的 _SmoothNormalSrc
@@ -72,10 +85,13 @@ struct OSN_OutlineAttributes
 struct OSN_OutlineVaryings
 {
     float4 positionCS : SV_POSITION;
+#ifdef OSN_OUTLINE_STRENGTH
+    float  strength   : TEXCOORD0;
+#endif
 };
 
 // ── 顶点着色器 ────────────────────────────────────────────────────────
-// 三步：取平滑法线（解码 + 空间还原）→ 变换到世界 / 裁剪空间 → 外扩。
+// 取平滑法线（解码 + 空间还原）→ 取描边强弱（启用时）→ 变换到世界 / 裁剪空间 → 外扩。
 //
 // normalOS / tangentOS 在 SkinnedMeshRenderer 上已是【蒙皮后】的值，
 // 所以切线空间存储下还原出的方向会跟随骨骼动画，关节处描边不会撕开。
@@ -89,19 +105,39 @@ OSN_OutlineVaryings OSN_OutlineVert(OSN_OutlineAttributes IN)
         IN.uv4.xyz, IN.uv5.xyz, IN.uv6.xyz, IN.uv7.xyz,
         IN.normalOS, _VCChannel);
 
+    float width = _OutlineWidth;
+#ifdef OSN_OUTLINE_STRENGTH
+    // 选了遮罩贴图才采样，其余来源不付这次顶点贴图读取的开销。
+    float maskStrength = 1.0;
+    if ((int)round(_OutlineStrengthSrc) == OSN_STRENGTH_MASK)
+        maskStrength = OSN_SAMPLE_WIDTH_MASK(IN.uv0.xy);
+
+    float strength = OSN_GetOutlineStrength(
+        _OutlineStrengthSrc, _SmoothNormalSrc, IN.color, IN.tangentOS,
+        IN.uv0.xyz, IN.uv1.xyz, IN.uv2.xyz, IN.uv3.xyz,
+        IN.uv4.xyz, IN.uv5.xyz, IN.uv6.xyz, IN.uv7.xyz,
+        maskStrength);
+    width *= strength;
+    OUT.strength = strength;
+#endif
+
     // 逆转置变换，非均匀缩放下描边才不会倾斜（宏由适配层指向各管线的实现）。
     float3 normalWS = OSN_OBJECT_TO_WORLD_NORMAL(smoothNormalOS);
     float4 clipPos  = OSN_OBJECT_TO_CLIP(IN.positionOS.xyz);
 
-    OUT.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth, _OutlineWidthMode);
+    OUT.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, width, _OutlineWidthMode);
     return OUT;
 }
 
 // ── 片元着色器 ────────────────────────────────────────────────────────
 // 描边是纯色的，不参与光照。需要描边随贴图 / 顶点色变化时，别改这里 ——
-// 复制一份自己的 frag，vert 仍可继续用 OSN_OutlineVert。
+// 复制一份自己的 frag，vert 仍可继续用 OSN_OutlineVert；启用了描边强弱的话记得
+// 保留裁剪那一行，否则强弱刷成 0 的开放面片从背后看仍会露出描边色。
 half4 OSN_OutlineFrag(OSN_OutlineVaryings IN) : SV_Target
 {
+#ifdef OSN_OUTLINE_STRENGTH
+    OSN_ClipZeroStrength(IN.strength);
+#endif
     return half4(_OutlineColor);
 }
 

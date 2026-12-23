@@ -12,6 +12,7 @@ namespace OutlineSmoothNormalsGenerator
     ///     を選びます」，界面上就得有一个字面写着 Smooth Normal Source 的字段，否则用户
     ///     照着文档根本找不到。涉及：
     ///       Smooth Normal Source / Vertex Color Channel / Smooth Normal Space / Base Color Mode
+    ///       Outline Strength Source / Outline Width Mask
     ///
     ///   · 其余属性 —— 英文取 Shader 声明的原名（与 Shader 源码、材质的默认显示一致），
     ///     日文用日语译名。这些属性文档里只作描述性提及，不存在「照着字面找」的问题。
@@ -23,6 +24,7 @@ namespace OutlineSmoothNormalsGenerator
     ///   _OutlineColor("Outline Color") _OutlineWidth("Outline Width") _OutlineWidthMode("Outline Width Mode")
     ///   _SmoothNormalSrc("Smooth Normal Source") _VCChannel("Vertex Color Channel")
     ///   _SmoothNormalSpace("Smooth Normal Space")
+    ///   _OutlineStrengthSrc("Outline Strength Source") _OutlineWidthMask("Outline Width Mask")
     ///
     /// 两个下拉的【选项】数组（BaseColorModeOptions / SmoothNormalSrcOptions）不在这里 ——
     /// 它们与 Shader 属性的浮点取值一一对应，翻译等于切断与文档的对应关系，保持英文。
@@ -44,6 +46,9 @@ namespace OutlineSmoothNormalsGenerator
         // 分区名不能与其下的属性名 Smooth Normal Source 撞字，否则同屏出现两行一样的字。
         public static string HeaderSmoothNormal => OutlineLocale.Pick(
             "平滑法线来源", "Smooth Normals", "スムース法線のソース");
+
+        public static string HeaderStrength => OutlineLocale.Pick(
+            "描边强弱", "Outline Strength", "アウトラインの強弱");
 
         // ═══════════════════════════════════════════════════════════════
         //  属性标签
@@ -73,6 +78,12 @@ namespace OutlineSmoothNormalsGenerator
 
         public static string PropSmoothNormalSpace => OutlineLocale.Pick(
             "Smooth Normal Space", "Smooth Normal Space", "Smooth Normal Space");
+
+        public static string PropStrengthSrc => OutlineLocale.Pick(
+            "Outline Strength Source", "Outline Strength Source", "Outline Strength Source");
+
+        public static string PropWidthMask => OutlineLocale.Pick(
+            "Outline Width Mask", "Outline Width Mask", "Outline Width Mask");
 
         public static string PropShadeColor => OutlineLocale.Pick(
             "暗部色调", "Shade Tint", "シェードティント");
@@ -217,6 +228,87 @@ namespace OutlineSmoothNormalsGenerator
         /// <summary>TEXCOORD0 档说明里 mesh 属性的写法（含「主贴图 UV」这句中文提示）。</summary>
         public static string MeshUv0Name => OutlineLocale.Pick(
             "mesh.uv，主贴图 UV", "mesh.uv, the main texture UV", "mesh.uv、メインテクスチャ UV");
+
+        // ── 描边强弱的说明 ────────────────────────────────────────────
+        public static string StrengthNotEnabled => OutlineLocale.Pick(
+            "当前 Shader 未启用描边强弱，画在网格上的强弱不会生效，描边恒为满宽。\n" +
+            "要启用，请参照示例 Shader：在 include OutlineSmoothNormals.hlsl 之前加 " +
+            "#define OSN_OUTLINE_STRENGTH，并在 Properties 里加 _OutlineStrengthSrc 与 " +
+            "_OutlineWidthMask。",
+
+            "This shader does not enable outline strength, so strength painted on the mesh has " +
+            "no effect and the outline is always full width.\n" +
+            "To enable it, follow the sample shader: add #define OSN_OUTLINE_STRENGTH before " +
+            "including OutlineSmoothNormals.hlsl, and add _OutlineStrengthSrc and " +
+            "_OutlineWidthMask to the Properties block.",
+
+            "このシェーダーはアウトラインの強弱を有効にしていないため、メッシュに塗った強弱は" +
+            "反映されず、アウトラインは常に最大幅です。\n" +
+            "有効にするにはサンプルシェーダーを参考に、OutlineSmoothNormals.hlsl の include より" +
+            "前に #define OSN_OUTLINE_STRENGTH を追加し、Properties に _OutlineStrengthSrc と " +
+            "_OutlineWidthMask を追加してください。");
+
+        public static string StrengthMaskUvConflict => OutlineLocale.Pick(
+            "遮罩贴图按 TEXCOORD0 采样，但 TEXCOORD0 正被平滑法线占用，描边会粗细错乱。" +
+            "请把平滑法线改存到其他通道，或改选其他强弱来源。",
+
+            "The width mask is sampled with TEXCOORD0, but TEXCOORD0 is used by the smooth " +
+            "normal, so the outline width will be wrong. Store the smooth normal in another " +
+            "channel, or pick another strength source.",
+
+            "マスクテクスチャは TEXCOORD0 でサンプリングしますが、TEXCOORD0 はスムース法線が" +
+            "使用中のため、アウトラインの太さが乱れます。スムース法線を別のチャンネルに保存するか、" +
+            "別の強弱ソースを選んでください。");
+
+        public static string StrengthHintWithNormal => OutlineLocale.Pick(
+            "读取随平滑法线一起存的强弱：1 = 上面的描边宽度，0 = 无描边。没画过强弱的网格恒为满宽。",
+
+            "Reads the strength stored together with the smooth normal: 1 = the outline width " +
+            "above, 0 = no outline. Meshes with no painted strength always use full width.",
+
+            "スムース法線と一緒に格納された強弱を読み取ります：1 = 上のアウトライン幅、" +
+            "0 = アウトラインなし。強弱を塗っていないメッシュは常に最大幅です。");
+
+        public static string StrengthNotApplicable => OutlineLocale.Pick(
+            "当前法线来源没有位置存放强弱，描边恒为满宽。需要强弱请改选顶点色通道或遮罩贴图。",
+
+            "The current normal source has no room for strength, so the outline is always full " +
+            "width. To vary it, pick a vertex color channel or the width mask.",
+
+            "現在の法線ソースには強弱を格納する場所がないため、アウトラインは常に最大幅です。" +
+            "強弱が必要な場合は頂点カラーチャンネルかマスクテクスチャを選んでください。");
+
+        public static string StrengthHintVertexColor => OutlineLocale.Pick(
+            "读取该顶点色通道作为强弱：1 = 上面的描边宽度，0 = 无描边。" +
+            "请确认该通道存的确实是强弱。",
+
+            "Reads this vertex color channel as the strength: 1 = the outline width above, " +
+            "0 = no outline. Make sure the channel really holds strength data.",
+
+            "この頂点カラーチャンネルを強弱として読み取ります：1 = 上のアウトライン幅、" +
+            "0 = アウトラインなし。このチャンネルに強弱が入っていることを確認してください。");
+
+        public static string StrengthConflict => OutlineLocale.Pick(
+            "该通道正被平滑法线占用，读出来的不是强弱，描边会粗细错乱。请换一个通道。",
+
+            "This channel is already used by the smooth normal, so what is read here is not " +
+            "strength and the outline width will be wrong. Pick another channel.",
+
+            "このチャンネルはスムース法線が使用中です。読み取られる値は強弱ではないため、" +
+            "アウトラインの太さが乱れます。別のチャンネルを選んでください。");
+
+        public static string StrengthHintMask => OutlineLocale.Pick(
+            "按 TEXCOORD0 采样贴图的 R 通道：白 = 满宽，黑 = 无描边。请关闭贴图导入设置里的 sRGB。\n" +
+            "描边只在顶点上取宽度，因此效果的精细程度取决于顶点密度，而不是贴图分辨率。",
+
+            "Samples the texture's R channel with TEXCOORD0: white = full width, black = no " +
+            "outline. Turn off sRGB in the texture's import settings.\n" +
+            "The width is read per vertex, so detail depends on vertex density, not on texture " +
+            "resolution.",
+
+            "TEXCOORD0 でテクスチャの R チャンネルをサンプリングします：白 = 最大幅、" +
+            "黒 = アウトラインなし。テクスチャのインポート設定で sRGB をオフにしてください。\n" +
+            "幅は頂点ごとに読み取るため、細かさはテクスチャ解像度ではなく頂点密度で決まります。");
 
         // ── 存储空间的说明 ────────────────────────────────────────────
         // 这个值必须与生成时的选择一致，且无法从数据本身推断出来 —— 两种空间存的都只是

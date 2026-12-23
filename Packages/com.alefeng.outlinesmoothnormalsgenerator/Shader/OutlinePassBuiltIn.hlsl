@@ -5,7 +5,7 @@
 //  OutlinePassBuiltIn.hlsl —— 描边 OUTLINE Pass 模板（Built-in RP）
 //
 //  把背面外扩描边接进你自己的 Built-in Shader，整个过程就是下面这一段。
-//  实际逻辑在 OutlinePassCommon.hlsl，本文件只负责把两个变换宏指向 Built-in。
+//  实际逻辑在 OutlinePassCommon.hlsl，本文件只负责把管线相关的宏指向 Built-in。
 //
 //  ── 用法 ──────────────────────────────────────────────────────────────
 //  1) 在 Properties 里加上这 6 个属性（ShaderLab 不支持宏，只能复制）：
@@ -52,6 +52,18 @@
 //            ENDCG
 //        }
 //
+//  3) 可选：启用逐顶点的描边强弱（可把局部描边刷细、刷到 0）。
+//     在 include OutlineSmoothNormals.hlsl【之前】加一行，OUTLINE Pass 里写即可：
+//
+//        #define OSN_OUTLINE_STRENGTH
+//
+//     并在 Properties 里再加两个属性：
+//
+//        [Enum(With Normal, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4, Width Mask, 5)]
+//        _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+//        [NoScaleOffset]
+//        _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
+//
 //  ⚠ include 顺序不能变：OutlineSmoothNormals.hlsl 要在属性声明之前
 //    （声明用到了它里面的宏），OutlinePassBuiltIn.hlsl 要在其之后
 //    （模板里的顶点着色器要用到这些 uniform）。顺序错了就是编译错误。
@@ -67,6 +79,10 @@
 // Built-in 的逆转置法线变换与裁剪空间变换（来自已 include 的 UnityCG.cginc）。
 #define OSN_OBJECT_TO_WORLD_NORMAL(n) UnityObjectToWorldNormal(n)
 #define OSN_OBJECT_TO_CLIP(p)         UnityObjectToClipPos(p)
+
+// 顶点阶段没有导数，必须显式指定 mip。
+#define OSN_DECLARE_WIDTH_MASK        sampler2D _OutlineWidthMask;
+#define OSN_SAMPLE_WIDTH_MASK(uv)     tex2Dlod(_OutlineWidthMask, float4(uv, 0.0, 0.0)).r
 
 #include "OutlinePassCommon.hlsl"
 

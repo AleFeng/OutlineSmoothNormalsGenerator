@@ -63,6 +63,15 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
         //   会整体偏斜。请重新烘焙一次，或把本项手动改回 Object Space。
         [Enum(Object Space, 0, Tangent Space, 1)]
         _SmoothNormalSpace ("Smooth Normal Space", Float) = 1
+
+        // 描边强弱从哪里读：[0,1]，1 = 上面的 Outline Width，0 = 无描边。需与工具里选的一致。
+        //   With Normal：随平滑法线一起存（切线存储读 w，TEXCOORD 存储读 z）；
+        //                没画过强弱的数据恒为满宽。
+        //   Width Mask ：按 TEXCOORD0 采样下面贴图的 R 通道。
+        [Enum(With Normal, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4, Width Mask, 5)]
+        _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+        [NoScaleOffset]
+        _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
     }
 
     SubShader
@@ -91,11 +100,12 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
             #pragma fragment OSN_OutlineFrag
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
 
             // SRP Batcher 要求同一 Shader 各 Pass 的 UnityPerMaterial【完全一致】，
             // 因此两个 Pass 都要声明全部属性 —— 包括本 Pass 用不到的那些 NPR 参数。
-            // 描边那 6 个用 OSN_OUTLINE_MATERIAL_FIELDS 展开，与 FORWARD Pass 共用
+            // 描边那 7 个用 OSN_OUTLINE_MATERIAL_FIELDS 展开，与 FORWARD Pass 共用
             // 同一个宏：手抄的话改一处漏一处，两边布局一错 batcher 就静默失效。
             CBUFFER_START(UnityPerMaterial)
                 float4 _BaseColor;
@@ -134,7 +144,8 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             // 本 Pass 只为拿 OSN_OUTLINE_MATERIAL_FIELDS 宏 —— CBUFFER 必须与
-            // OUTLINE Pass 逐字一致，就不能在这边手抄那 6 个属性。
+            // OUTLINE Pass 逐字一致，就不能在这边手抄那 7 个属性。
+            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/Demo/OutlineNPR.hlsl"
 
