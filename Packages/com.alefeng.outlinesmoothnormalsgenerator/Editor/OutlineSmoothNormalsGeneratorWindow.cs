@@ -453,8 +453,8 @@ namespace OutlineSmoothNormalsGenerator
             _meshEntries.Clear();
             _meshEntries.AddRange(entries);
 
-            // 换了来源，旧快照不再适用（还原是会话级、按来源清空）。
-            _snapshots.Clear();
+            // 「还原」只针对当前来源里的网格。
+            DropSnapshots(mesh => _meshEntries.All(e => e.Mesh != mesh));
 
             // 初始化即【全选】：默认对来源里的全部网格生效，预览也一并显示；
             // 不想批量处理时再手动取消勾选即可。
@@ -498,19 +498,17 @@ namespace OutlineSmoothNormalsGenerator
         {
             _targetSource = null;
             _meshEntries.Clear();
-            _snapshots.Clear();
+            DropSnapshots(_ => true);
             SelectMeshEntry(0);   // 会把 _targetMesh / _targetOwner 归零并收尾
         }
 
         /// <summary>
         /// 焦点网格变更后的统一收尾：保存状态、预览取景、数据状态。
-        /// （快照按来源/还原清空，不随焦点切换处理。）
         /// </summary>
         private void AfterTargetMeshChanged()
         {
             // 保存状态跟着【勾选集合】走：只要有勾选的网格未保存，警告就得在。
             // 无条件重置成 Clean 会静默丢掉警告，让用户以为改动已经落盘。
-            // （快照按来源/还原清空，不随焦点切换清除 —— 批量还原要跨网格生效。）
             _saveState = AnyCheckedDirty() ? SaveState.NeedSave : SaveState.Clean;
 
             // 预览取景不在这里做 —— 切换焦点（单击网格名去看它的通道状态）不该挪动
@@ -962,169 +960,16 @@ namespace OutlineSmoothNormalsGenerator
         private enum SaveState { Clean, NeedSave, Saved }
         private SaveState _saveState = SaveState.Clean;
 
-        // ─────────────────────────────────────────────────────────────
-        //  会话级快照
-        // ─────────────────────────────────────────────────────────────
-        /// <summary>
-        /// 生成前的网格快照，供「还原本次修改」使用。
-        ///
-        /// 为什么不用 Undo：Undo.RecordObject 依赖 SerializedObject 差分，
-        /// 而网格几何存在打包的原生数据块里，顶点数组的撤销并不可靠；对
-        /// 不可变的 FBX 导入子资产更是完全无能为力。此前 README 承诺的
-        /// 「全流程支持 Undo」是一张无法兑现的空头支票，故改为自备快照。
-        ///
-        /// 只快照本工具会写的通道，不碰顶点/三角形等几何数据。
-        /// </summary>
-        private class MeshSnapshot
+        /// <summary>把所有有快照的网格退回到本次修改之前。</summary>
+        private void RevertChanges()
         {
-            public Mesh Mesh;
-            public Color32[] Colors;
-            public Vector4[] Tangents;
+            var restored = RestoreSnapshots();
+            foreach (var mesh in restored) ForgetStrengthAnswers(mesh);
 
-            /// <summary>
-            /// 各 TEXCOORD 通道的原始内容。一律以 Vector4 捕获：GetUVs 会把缺的分量
-            /// 补 0，是无损的；反过来若用 Vector2 捕获，3 分量数据的 z 会被直接丢掉。
-            /// </summary>
-            public List<Vector4>[] Uvs;
-
-            /// <summary>
-            /// 各 TEXCOORD 通道的原始分量数（0 = 该通道原本为空）。
-            /// 还原必须按它分派，理由见 <see cref="RestoreUvChannel"/>。
-            /// </summary>
-            public int[] UvDims;
-
-            /// <summary>当时的「手动改过」标记，随数据一起退回。</summary>
-            public string[] ManualEdits;
-
-            /// <summary>当时数据的写入设置，同上。</summary>
-            public OutlineBakeConfig? Config;
-
-            /// <summary>抓快照时就已有未保存的改动。</summary>
-            public bool WasDirty;
-        }
-
-        /// <summary>
-        /// 按【网格】保存快照 —— 批量编辑时一次生成会动多个网格，「还原本次修改」
-        /// 必须能把它们全部退回去，否则只还原其中一个是数据安全上的漏洞。
-        /// 按来源切换 / 还原后清空，焦点在同一来源内切换时保留。
-        /// </summary>
-        private readonly Dictionary<Mesh, MeshSnapshot> _snapshots = new Dictionary<Mesh, MeshSnapshot>();
-
-        private void CaptureSnapshot(Mesh mesh)
-        {
-            if (!mesh) return;
-
-            var snap = new MeshSnapshot
-            {
-                Mesh     = mesh,
-                Colors   = mesh.colors32?.Clone() as Color32[],
-                Tangents = mesh.tangents?.Clone() as Vector4[],
-                Uvs      = new List<Vector4>[UvChannelCount],
-                UvDims   = new int[UvChannelCount],
-                ManualEdits = ManualEdits(mesh).ToArray(),
-                Config      = ConfigOf(mesh),
-                WasDirty    = IsDirty(mesh),
-            };
-            for (int i = 0; i < UvChannelCount; i++)
-            {
-                var list = new List<Vector4>();
-                mesh.GetUVs(i, list);
-                snap.Uvs[i]    = list;
-                snap.UvDims[i] = mesh.GetVertexAttributeDimension(
-                    UnityEngine.Rendering.VertexAttribute.TexCoord0 + i);
-            }
-            // 覆盖写入：始终以「本次生成 / 清除之前」的状态为准。
-            _snapshots[mesh] = snap;
-        }
-
-        /// <summary>把所有有快照的网格退回到本次修改之前，并清空快照。</summary>
-        private void RestoreSnapshots()
-        {
-            if (_snapshots.Count == 0) return;
-
-            int n = 0;
-            foreach (var snap in _snapshots.Values)
-            {
-                var mesh = snap.Mesh;
-                if (!mesh) continue;
-
-                // 空数组即代表「该通道原本就没有数据」，赋回去正好清空。
-                mesh.colors32 = snap.Colors;
-                mesh.tangents = snap.Tangents;
-                for (int i = 0; i < UvChannelCount; i++)
-                    RestoreUvChannel(mesh, i, snap.Uvs[i], snap.UvDims[i]);
-                ForgetStrengthAnswers(mesh);
-                SetManualEdits(mesh, snap.ManualEdits);
-                SetConfig(mesh, snap.Config);
-
-                // 退回后的数据是否与磁盘一致：当时本就没保存，或之后保存过（磁盘上是更新的
-                // 版本），都仍需保存。一律当成「已保存」会让改动悄悄丢掉。
-                EditorUtility.SetDirty(mesh);
-                OutlineMeshSession.SetDirty(mesh, snap.WasDirty || !IsDirty(mesh));
-                n++;
-            }
-
-            _snapshots.Clear();
             _saveState = AnyCheckedDirty() ? SaveState.NeedSave : SaveState.Clean;
             RefreshDataStatus();
             Repaint();
-            Debug.Log($"{LocLog.Prefix} {LocWindow.LogRestored(n)}");
-        }
-
-        /// <summary>清空 UV 通道用的共享空列表 —— SetUVs 只读取入参，可安全复用。</summary>
-        private static readonly List<Vector2> EmptyUvList = new List<Vector2>();
-
-        /// <summary>
-        /// 按【原始分量数】写回一个 TEXCOORD 通道。
-        ///
-        /// 不能一律用 <c>SetUVs(i, List&lt;Vector4&gt;)</c>：Unity 严格按传入列表的类型
-        /// 设定该通道的分量数，那样还原一次就会把网格上每个非空 UV 通道统统撑成
-        /// 4 分量 —— 包括 FBX 的主贴图 UV，顶点缓冲无声翻倍，而且 SetDirty 之后
-        /// 对 .asset 网格会直接落盘。
-        ///
-        /// 更要命的是分量数是本工具识别 UV 里装的是什么的唯一线索（见
-        /// <see cref="DetectUVChannelState"/>），被还原改掉之后就再也认不出来了。
-        /// </summary>
-        private static void RestoreUvChannel(Mesh mesh, int channel, List<Vector4> data, int dim)
-        {
-            // 空列表即代表「该通道原本就没有数据」，写回去正好清空。
-            if (data == null || data.Count == 0)
-            {
-                mesh.SetUVs(channel, EmptyUvList);
-                return;
-            }
-
-            switch (dim)
-            {
-                case 4:
-                    mesh.SetUVs(channel, data);
-                    break;
-
-                case 3:
-                {
-                    var v3 = new List<Vector3>(data.Count);
-                    for (int i = 0; i < data.Count; i++)
-                        v3.Add(new Vector3(data[i].x, data[i].y, data[i].z));
-                    mesh.SetUVs(channel, v3);
-                    break;
-                }
-
-                default:
-                {
-                    // SetUVs 只有 Vector2 / 3 / 4 三个重载。dim 为 1 或其他异常值时按
-                    // 2 分量写回 —— 宁可少一个分量，也好过撑成 4 分量污染顶点缓冲。
-                    if (dim != 2)
-                        Debug.LogWarning(
-                            $"{LocLog.Prefix} {LocWindow.LogUvDimFallback(mesh.name, channel, dim)}",
-                            mesh);
-
-                    var v2 = new List<Vector2>(data.Count);
-                    for (int i = 0; i < data.Count; i++)
-                        v2.Add(new Vector2(data[i].x, data[i].y));
-                    mesh.SetUVs(channel, v2);
-                    break;
-                }
-            }
+            Debug.Log($"{LocLog.Prefix} {LocWindow.LogRestored(restored.Count)}");
         }
 
         /// <summary>界面上当前的存储设置。</summary>
@@ -1226,16 +1071,8 @@ namespace OutlineSmoothNormalsGenerator
             var models = SelectedMeshes().Where(IsUnsavedModelMesh).Select(AssetDatabase.GetAssetPath).Distinct().ToList();
             foreach (string model in models)
             {
-                var all   = AssetDatabase.LoadAllAssetsAtPath(model).OfType<Mesh>().ToList();
-                var dirty = all.Where(IsDirty).ToList();
-
-                var shared = dirty.Select(m => m.name).Where(n => all.Count(m => m.name == n) > 1).Distinct().ToList();
-                if (shared.Count > 0)
-                {
-                    EditorUtility.DisplayDialog(LocEditFile.DialogCannotSaveTitle,
-                        LocEditFile.DialogDuplicateNamesBody(Path.GetFileName(model), string.Join(", ", shared)), LocWindow.BtnOk);
-                    continue;
-                }
+                var meshes = OutlineEditFile.MeshesOf(AssetDatabase.LoadAssetAtPath<GameObject>(model));
+                var dirty  = meshes.Where(m => IsDirty(m.mesh)).ToList();
 
                 string path = OutlineEditFile.PathFor(model);
                 var    file = OutlineEditFile.Load(model);
@@ -1247,20 +1084,32 @@ namespace OutlineSmoothNormalsGenerator
                 }
                 bool existed = file != null;
                 file ??= new OutlineEditFile();
+                var records = file.Match(meshes);
+                // 没改动的记录也要更新：之后靠它们判断名字是不是唯一。
+                foreach (var (mesh, hierarchyPath) in meshes)
+                    if (records.TryGetValue(mesh, out var record))
+                    {
+                        record.path   = hierarchyPath;
+                        record.shared = IsShared(mesh);
+                    }
+                bool IsShared(Mesh mesh) => meshes.Count(m => m.mesh.name == mesh.name) > 1;
 
                 string error = null;
-                foreach (var mesh in dirty)
+                foreach (var (mesh, hierarchyPath) in dirty)
                 {
+                    records.TryGetValue(mesh, out var saved);
+                    file.Remove(saved);
+
                     // 没有写入设置 = 平滑法线已被清除，记录也随之移除。
-                    if (!(ConfigOf(mesh) is OutlineBakeConfig config))
-                    {
-                        file.Remove(mesh.name);
-                        continue;
-                    }
-                    config = KeepRecordedChannels(config, file.Find(mesh.name));
+                    if (!(ConfigOf(mesh) is OutlineBakeConfig config)) continue;
+
+                    config = KeepRecordedChannels(config, saved);
                     var edits = OutlineEditSet.Extract(mesh, config, ManualEdits(mesh).Contains(config.DirectionKey));
                     if (edits == null) error = LocEditFile.DialogUndecodableBody(mesh.name);
-                    else file.Set(new OutlineEditFile.Record { mesh = mesh.name, config = config, edits = edits });
+                    else file.Add(new OutlineEditFile.Record
+                    {
+                        mesh = mesh.name, path = hierarchyPath, shared = IsShared(mesh), config = config, edits = edits,
+                    });
                 }
                 if (file.IsEmpty && !existed) error ??= LocEditFile.DialogNothingToSaveBody;
 
@@ -1281,7 +1130,7 @@ namespace OutlineSmoothNormalsGenerator
                     continue;
                 }
 
-                foreach (var mesh in dirty) OutlineMeshSession.SetDirty(mesh, false);
+                foreach (var (mesh, _) in dirty) OutlineMeshSession.SetDirty(mesh, false);
                 Debug.Log($"{LocLog.Prefix} " + (file.IsEmpty
                     ? LocEditFile.LogEmptied(path) : LocEditFile.LogSaved(path, dirty.Count)));
 
@@ -1320,12 +1169,10 @@ namespace OutlineSmoothNormalsGenerator
             => IsDirty(mesh) && GetWritability(mesh, out _) == MeshWritability.ImportedSubAsset;
 
         /// <summary>
-        /// 模型重新导入后，网格换了内容（顶点数都可能变了）：旧快照不能再还原，缓存也要重算。
+        /// 模型重新导入后，网格换了内容（顶点数都可能变了），缓存要重算。
         /// </summary>
         private void OnModelsReimported(ICollection<string> models)
         {
-            foreach (var mesh in _snapshots.Keys.Where(m => !m || models.Contains(AssetDatabase.GetAssetPath(m))).ToList())
-                _snapshots.Remove(mesh);
             if (_saveState != SaveState.Saved) _saveState = AnyCheckedDirty() ? SaveState.NeedSave : SaveState.Clean;
             RefreshDataStatus();
             Repaint();
@@ -1447,7 +1294,7 @@ namespace OutlineSmoothNormalsGenerator
             }
 
             // 后续生成 / 保存都切到这份可写的副本上；原网格的快照 / 脏标记不再适用。
-            _snapshots.Remove(entry.Mesh);
+            DropSnapshots(mesh => mesh == entry.Mesh);
             OutlineMeshSession.SetDirty(entry.Mesh, false);
 
             var newEntry = new MeshEntry
@@ -1494,7 +1341,7 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>
         /// 描边强弱存在哪里。取值必须与材质 _OutlineStrengthSrc / OSN_STRENGTH_* 一致
-        /// （5 = 遮罩贴图，工具只写网格、不写贴图，故不在此列）。
+        /// （5 = 遮罩贴图，不存进网格，故不在此列）。
         ///
         /// WithNormal 随方向一起存：切线存储用 w，UV 存储用同一通道的 z。方向存顶点色时
         /// 没有多余分量，等同于「不使用强弱」。
@@ -2765,11 +2612,11 @@ namespace OutlineSmoothNormalsGenerator
             GUILayout.Space(8);
 
             // 还原：本次会话抓到过快照就可用；批量生成会跨多个网格抓快照，一并退回。
-            GUI.enabled = _snapshots.Count > 0;
+            GUI.enabled = HasSnapshots && _targetMesh;
             // MinWidth 而非 Width：英文 / 日文的按钮文字比中文长，定死宽度会被裁掉。
             if (GUILayout.Button(new GUIContent(LocWindow.BtnRevert, LocWindow.BtnRevertTooltip),
                     GUILayout.MinWidth(110), GUILayout.Height(26)))
-                RestoreSnapshots();
+                RevertChanges();
             GUI.enabled = true;
 
             // 「保存」按钮固定文字，只切换可用状态；「需要保存 / 已保存 / 不可直接保存」

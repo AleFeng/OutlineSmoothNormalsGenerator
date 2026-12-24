@@ -82,7 +82,7 @@ Outline Smooth Normals Generator は、エディターのワークフローで�
 | インポート時の自動ベイク | 判定ルール —— **ファイル名の接尾辞**（既定 `_Outline`）と**フォルダーパス**、両方を有効にすると積集合 —— に一致するモデルを、（再）インポート時に自動でスムース法線をベイク。**非破壊的**で手動操作は不要。ツールの「インポート自動ベイク」タブで設定（`ProjectSettings/` に保存）。カスタム判定ルール／カスタム保存の 2 つの拡張デリゲートも提供します。 |
 | メッシュ健全性チェック | 生成／ベイク前に、法線欠落・退化三角形・NaN・同一位置への頂点重複過多・Read/Write 無効、および接線空間保存時の接線の不正（欠落・ゼロベクトル・法線と平行）を走査して報告。エラー時は生成前に再確認、自動ベイク時は自動スキップします。 |
 | 法線編集 | Scene ビューの専用ステージで、スムース法線の方向を手動で編集：回転、平均化、平滑化、ターゲットへ向ける、コピー＆ペースト、リセットなど。左右対称、減衰、元に戻す操作にも対応。重なる頂点は常に一緒に動くため、アウトラインが割れません。 |
-| アウトラインの強弱 | 頂点ごとにアウトラインの幅を制御。ブラシで直接塗れて、**0 まで**下げられます。頂点カラー、接線、UV のいずれかに保存でき、幅マスク画像との相互変換にも対応します。 |
+| アウトラインの強弱 | 頂点ごとにアウトラインの幅を制御。ブラシで直接塗れて、**0 まで**下げられます。頂点カラー、接線、UV のいずれかに保存でき、幅マスク画像に直接塗ることもできます。 |
 | アウトラインの深度オフセット | アウトラインを視線方向の奥へ押し込み、**鼻やしわなどの内側の線を隠して、外側の輪郭を残します**。同じブラシで頂点ごとに塗れます。 |
 | モデル更新後も編集を保持 | 手動編集をモデルの隣の編集ファイルに保存でき、モデルの再インポート時に自動で復元されます。生成し直すときも編集を残せます。 |
 | リアルタイムアウトラインプレビュー | 埋め込み型プレビュービューポート。左ドラッグで回転／ホイールでズーム／中ドラッグでパン。アウトラインの幅・色、モデルのスムースネス／メタリック／ベースカラー、背景色をリアルタイムで調整できます。 |
@@ -121,7 +121,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 これで `main` の最新コミットがインストールされます。**バージョンを固定するには、URL の一番最後に `#<タグ>` を付けます**（必ず `?path=` の後ろ）：
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.10.0
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.11.0
 ```
 
 利用可能なタグは [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases) を参照してください。
@@ -136,7 +136,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 | Outline Shader (Built-in RP) & Demo | `OutlineSmoothNormalsGenerator/Outline Built-in` |
 
 名前が異なるため共存できますが、プロジェクトのパイプラインは 1 つなので通常は該当する方だけで十分です。
-各 Sample には比較用のデモシーンが付属します。
+各 Sample には、強弱と深度オフセットを含む比較用のデモシーンが付属します。
 
 ### その他の方法
 リポジトリをダウンロードし、`Packages/com.alefeng.outlinesmoothnormalsgenerator` フォルダーごと

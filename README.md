@@ -82,7 +82,7 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 | 导入时自动烘焙 | 命中规则 ——**文件名后缀**（默认 `_Outline`）与**文件夹路径**，各自可勾选、同时勾选取交集 —— 的模型在（重）导入时自动烘焙平滑法线，**非破坏性**、无需手动操作。工具窗口「导入自动烘焙」页签配置（存 `ProjectSettings/`），另有自定义命中规则 / 自定义存储两个扩展委托。 |
 | 网格健康检查 | 生成 / 烘焙前扫描并汇报缺法线、退化三角、NaN、单点重合顶点过多、未开启 Read/Write 等问题；Error 生成前二次确认，自动烘焙时自动跳过。 |
 | 法线编辑 | 在 Scene 视图的独立编辑舞台里，手动修改平滑法线的方向：旋转、平均、平滑、指向目标、复制粘贴、重置等，支持左右对称、衰减与撤销。重合顶点始终一起修改，描边不会断开。 |
-| 描边强弱 | 每个顶点可单独控制描边宽度，用画刷直接涂抹，可以**刷到 0**。可存进顶点色、切线或 UV，也能与宽度遮罩贴图互转。 |
+| 描边强弱 | 每个顶点可单独控制描边宽度，用画刷直接涂抹，可以**刷到 0**。可存进顶点色、切线或 UV，也可以直接画到宽度遮罩贴图上。 |
 | 描边深度偏移 | 把描边沿视线推远：**隐藏鼻子、衣褶等内部线，保留外轮廓**。同样逐顶点用画刷绘制。 |
 | 模型更新后保留编辑 | 手动编辑可以存成与模型放在一起的编辑文件，模型重新导入时自动套回；重新生成时也可以选择保留。 |
 | 实时描边预览 | 内嵌预览视口，左键旋转 / 滚轮缩放 / 中键平移；实时调节描边宽度、颜色、模型光滑度 / 金属度 / 基础色与背景色。 |
@@ -121,7 +121,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 这样装的是 `main` 的最新提交。**要固定版本，把 `#<tag>` 加在整条 URL 的最末尾**（必须在 `?path=` 之后）：
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.10.0
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.11.0
 ```
 
 可用的 tag 见 [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases)。
@@ -136,7 +136,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 | Outline Shader (Built-in RP) & Demo | `OutlineSmoothNormalsGenerator/Outline Built-in` |
 
 两者可以共存（名字不同），但一个项目只有一个管线，通常只需导入对应的那个。
-每个 Sample 都自带一个对照演示场景。
+每个 Sample 都自带对照演示场景，包括描边强弱与深度偏移。
 
 ### 其他方式
 也可以下载仓库，把 `Packages/com.alefeng.outlinesmoothnormalsgenerator` 整个文件夹拷进

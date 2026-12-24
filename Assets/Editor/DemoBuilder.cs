@@ -29,6 +29,8 @@ namespace OutlineSmoothNormalsGenerator.Demo
     /// 它同时也是「内置不可变网格」的样本，用来验证保存路径。
     ///
     /// 拷贝进 Samples~ 的完整流程见 Assets/Demo/README.md。
+    ///
+    /// 描边强弱与深度偏移另有一个场景 OutlineStrengthDepthDemo.unity，见 <see cref="BuildStrengthDepth"/>。
     /// </summary>
     public static class DemoBuilder
     {
@@ -89,6 +91,186 @@ namespace OutlineSmoothNormalsGenerator.Demo
             }
             AssetDatabase.SaveAssets();
             Debug.Log("[DemoBuilder] 已用默认容差重新烘焙两套 Demo 网格。");
+        }
+
+        // ─────────────────────────────────────────────────────────────
+        //  描边强弱与深度偏移
+        // ─────────────────────────────────────────────────────────────
+        /// <summary>
+        /// 生成 OutlineStrengthDepthDemo.unity：左边两束头发演示强弱（发梢收尖），右边两个头演示深度偏移
+        /// （隐藏鼻子的内部线）。每一对用的是【同一个网格】，差别只在材质的两个来源选项上。
+        /// 只新增资产，不动原有的演示场景。
+        /// </summary>
+        [MenuItem("Tools/Outline Demo/Build Strength && Depth Demo")]
+        public static void BuildStrengthDepth()
+        {
+            BuildStrengthDepth("URP", UrpShaderName);
+            BuildStrengthDepth("BuiltIn", BuiltInShaderName);
+        }
+
+        private static void BuildStrengthDepth(string variant, string shaderName)
+        {
+            string root   = $"{DemoRoot}/{variant}";
+            var    shader = Shader.Find(shaderName);
+            if (!shader)
+            {
+                Debug.LogError($"[DemoBuilder] 找不到 Shader「{shaderName}」。");
+                return;
+            }
+
+            // 方向存 BA，强弱存 R，深度偏移存 G。
+            var hair = new Shape();
+            foreach (float lean in new[] { -0.32f, 0f, 0.36f }) hair.AddLock(lean);
+            var hairMesh = hair.Bake($"{root}/Meshes/DemoHair.asset");
+
+            var head = new Shape();
+            head.AddEllipsoid(Vector3.zero, new Vector3(0.5f, 0.56f, 0.5f), 48, 32, _ => 0f);
+            head.AddEllipsoid(new Vector3(0f, -0.03f, -0.5f), new Vector3(0.1f, 0.15f, 0.17f), 24, 16, _ => 1f);
+            var headMesh = head.Bake($"{root}/Meshes/DemoHead.asset");
+
+            Material Create(string name, float strengthSource, float depthSource)
+            {
+                var mat = CreateOutlineMaterial($"{root}/Materials", shader, name, Color.black, useSmoothNormals: true);
+                mat.SetFloat("_OutlineWidth", 0.012f);
+                mat.SetFloat("_OutlineStrengthSrc", strengthSource);
+                mat.SetFloat("_OutlineDepthSrc", depthSource);
+                mat.SetFloat("_OutlineDepthOffset", 0.4f);
+                EditorUtility.SetDirty(mat);
+                AssetDatabase.SaveAssetIfDirty(mat);   // 立刻存：接着删建下一个资产时，没存的会被磁盘上的旧值顶掉
+                return mat;
+            }
+            var plain    = Create("M_Outline_Plain", 0f, 0f);
+            var strength = Create("M_Outline_Strength", 1f, 0f);   // 1 = 顶点色 R
+            var depth    = Create("M_Outline_Depth", 0f, 2f);      // 2 = 顶点色 G
+
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var camGo = new GameObject("Main Camera", typeof(Camera)) { tag = "MainCamera" };
+            var cam   = camGo.GetComponent<Camera>();
+            cam.clearFlags      = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.53f, 0.81f, 0.98f);
+            cam.fieldOfView     = 35f;
+            camGo.transform.position = new Vector3(0f, -0.1f, -6.6f);
+
+            var lightGo = new GameObject("Directional Light", typeof(Light));
+            lightGo.GetComponent<Light>().type      = LightType.Directional;
+            lightGo.GetComponent<Light>().intensity = 1.1f;
+            lightGo.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+
+            // 头略微侧过来，鼻子的描边才会落在脸上。
+            var turned  = Quaternion.Euler(0f, 28f, 0f);
+            var objects = new[]
+            {
+                CreateCubeObject("Hair_FullWidth", hairMesh, plain, new Vector3(-2.4f, 0f, 0f)),
+                CreateCubeObject("Hair_Strength", hairMesh, strength, new Vector3(-0.85f, 0f, 0f)),
+                CreateCubeObject("Head_NoOffset", headMesh, plain, new Vector3(0.85f, 0f, 0f)),
+                CreateCubeObject("Head_DepthOffset", headMesh, depth, new Vector3(2.4f, 0f, 0f)),
+            };
+            objects[2].transform.rotation = objects[3].transform.rotation = turned;
+            string[] labels = { "Full Width", "Strength", "No Offset", "Depth Offset" };
+            for (int i = 0; i < objects.Length; i++)
+                SceneManager.MoveGameObjectToScene(CreateLabel(labels[i], objects[i].transform.position + Vector3.down * 0.95f), scene);
+
+            foreach (var go in objects) SceneManager.MoveGameObjectToScene(go, scene);
+            SceneManager.MoveGameObjectToScene(camGo, scene);
+            SceneManager.MoveGameObjectToScene(lightGo, scene);
+            EditorSceneManager.SaveScene(scene, $"{root}/OutlineStrengthDepthDemo.unity");
+            EditorSceneManager.CloseScene(scene, true);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[DemoBuilder] {variant} 强弱与深度偏移演示场景已生成。");
+        }
+
+        /// <summary>内置 TextMesh 与内置字体：导入 Sample 的工程不需要另装 TextMeshPro 资源。</summary>
+        private static GameObject CreateLabel(string text, Vector3 position)
+        {
+            var go    = new GameObject($"Label ({text})", typeof(TextMesh));
+            var label = go.GetComponent<TextMesh>();
+            label.font          = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            label.text          = text;
+            label.anchor        = TextAnchor.MiddleCenter;
+            label.fontSize      = 60;
+            label.characterSize = 0.035f;
+            label.color         = new Color(0.12f, 0.14f, 0.2f);
+            go.GetComponent<MeshRenderer>().sharedMaterial = label.font.material;
+            go.transform.position = position;
+            return go;
+        }
+
+        /// <summary>拼一个带强弱与深度偏移的演示网格。</summary>
+        private sealed class Shape
+        {
+            private readonly System.Collections.Generic.List<Vector3> _vertices = new System.Collections.Generic.List<Vector3>();
+            private readonly System.Collections.Generic.List<float>   _strength = new System.Collections.Generic.List<float>();
+            private readonly System.Collections.Generic.List<float>   _depth    = new System.Collections.Generic.List<float>();
+            private readonly System.Collections.Generic.List<int>     _triangles = new System.Collections.Generic.List<int>();
+
+            /// <summary>一束向一侧弯的头发，越到发梢越细；描边强弱也随之降到 0。</summary>
+            public void AddLock(float lean)
+            {
+                Vector3 Center(float t) => new Vector3(lean * (0.35f + 1.5f * t * t), 0.6f - 1.25f * t, -0.06f * Mathf.Sin(t * Mathf.PI));
+                AddTube(40, 20, t =>
+                {
+                    var along = (Center(t + 0.01f) - Center(t - 0.01f)).normalized;
+                    // 发根收圆，中段最粗，发梢收尖。
+                    float radius = 0.17f * Mathf.Sqrt(Mathf.Clamp01(t / 0.12f)) * Mathf.Pow(1f - t, 0.8f) + 1e-4f;
+                    return (Center(t), Quaternion.LookRotation(along, Vector3.back), radius);
+                }, t => 1f - Mathf.SmoothStep(0f, 1f, (t - 0.25f) / 0.7f), _ => 0f);
+            }
+
+            public void AddEllipsoid(Vector3 center, Vector3 radii, int segments, int rings, System.Func<float, float> depth)
+            {
+                int first = _vertices.Count;
+                AddTube(rings, segments, t => (Vector3.up * -Mathf.Cos(t * Mathf.PI), Quaternion.LookRotation(Vector3.up, Vector3.back),
+                                               Mathf.Sin(t * Mathf.PI) + 1e-4f), _ => 1f, depth);
+                for (int i = first; i < _vertices.Count; i++) _vertices[i] = center + Vector3.Scale(_vertices[i], radii);
+            }
+
+            /// <summary>沿一条线扫出封闭的管子，两端收成接近一个点。</summary>
+            private void AddTube(int rings, int segments, System.Func<float, (Vector3 center, Quaternion frame, float radius)> at,
+                                 System.Func<float, float> strength, System.Func<float, float> depth)
+            {
+                int first = _vertices.Count;
+                for (int r = 0; r <= rings; r++)
+                {
+                    float t = r / (float)rings;
+                    var (center, frame, radius) = at(t);
+                    for (int s = 0; s < segments; s++)
+                    {
+                        float angle = s * Mathf.PI * 2f / segments;
+                        _vertices.Add(center + frame * new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0f) * radius);
+                        _strength.Add(strength(t));
+                        _depth.Add(depth(t));
+                        if (r == rings) continue;
+                        int a = first + r * segments + s, b = first + r * segments + (s + 1) % segments;
+                        _triangles.AddRange(new[] { a, b, a + segments, b, b + segments, a + segments });
+                    }
+                }
+            }
+
+            public Mesh Bake(string path)
+            {
+                var mesh = new Mesh();
+                mesh.SetVertices(_vertices);
+                mesh.SetTriangles(_triangles, 0);
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                // 切线空间存储要有切线，方向不限，与法线垂直即可。
+                mesh.tangents = System.Array.ConvertAll(mesh.normals, n =>
+                {
+                    var t = Vector3.Cross(n, Mathf.Abs(n.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
+                    return new Vector4(t.x, t.y, t.z, 1f);
+                });
+
+                StorageWriter.Write(mesh, OutlineSmoothNormalsCalculator.Calculate(mesh),
+                    OutlineSmoothNormalsGeneratorWindow.StorageMode.VertexColor, OutlineSmoothNormalsGeneratorWindow.VertexColorChannel.BA,
+                    1, OutlineSmoothNormalsGeneratorWindow.NormalSpace.Tangent);
+                StorageWriter.WriteStrength(mesh, _strength.ToArray(), OutlineSmoothNormalsGeneratorWindow.StorageMode.VertexColor, 1,
+                    OutlineSmoothNormalsGeneratorWindow.StrengthChannel.R);
+                StorageWriter.WriteDepth(mesh, _depth.ToArray(), OutlineSmoothNormalsGeneratorWindow.DepthChannel.G);
+
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(mesh, path);
+                return mesh;
+            }
         }
 
         // ─────────────────────────────────────────────────────────────

@@ -29,7 +29,9 @@ namespace OutlineSmoothNormalsGenerator.Demo
             FalloffWeights();
             Mirroring();
             MaskTexture();
+            PaintOnTexture();
             DoubleSidedEdits();
+            SameNameMeshes();
             Debug.Log("[NormalEditSelfCheck] 全部通过");
         }
 
@@ -345,6 +347,87 @@ namespace OutlineSmoothNormalsGenerator.Demo
                 Check(Mathf.Abs(middle - 0.5f) < 0.02f, $"中间值应为 0.5（没有做 sRGB 换算），实际 {middle}");
             }
             finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        /// <summary>直接画到贴图：画过的顶点读回来就是画的值，没画的像素与其他通道不变，sRGB 贴图也一样。</summary>
+        private static void PaintOnTexture()
+        {
+            const string path = "Assets/_NormalEditSelfCheck.png";
+            var uv        = new[] { new Vector2(0.1f, 0.1f), new Vector2(0.45f, 0.1f), new Vector2(0.1f, 0.45f),
+                                    new Vector2(0.6f, 0.6f), new Vector2(0.9f, 0.6f), new Vector2(0.6f, 0.9f) };
+            var triangles = new[] { 0, 1, 2, 3, 4, 5 };
+            foreach (bool srgb in new[] { false, true })
+                try
+                {
+                    var source = new Texture2D(128, 64, TextureFormat.RGBA32, false, true);
+                    var pixels = new Color32[128 * 64];
+                    for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32((byte)(120 + i % 60), (byte)i, (byte)(i / 7), (byte)(i / 3));
+                    source.SetPixels32(pixels);
+                    System.IO.File.WriteAllBytes(path, source.EncodeToPNG());
+                    UnityEngine.Object.DestroyImmediate(source);
+                    AssetDatabase.ImportAsset(path);
+                    var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+                    importer.sRGBTexture        = srgb;
+                    importer.mipmapEnabled      = false;
+                    importer.textureCompression = TextureImporterCompression.Uncompressed;
+                    importer.SaveAndReimport();
+
+                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                    Check(OutlineStrengthTexture.CanPaint(texture), "8-bit PNG 应该可以画");
+                    var before = OutlineStrengthTexture.Sample(texture, uv);
+                    var after  = (float[])before.Clone();
+                    after[0] = after[1] = after[2] = 0f;   // 第一个三角形涂到 0，第二个不动
+                    OutlineStrengthTexture.Paint(texture, uv, triangles, before, after);
+
+                    var back = OutlineStrengthTexture.Sample(texture, uv);
+                    for (int i = 0; i < uv.Length; i++)
+                        Check(Mathf.Abs(back[i] - after[i]) < 0.005f, $"画到贴图（sRGB={srgb}）：[{i}] 期望 {after[i]}，实际 {back[i]}");
+
+                    var result = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                    result.LoadImage(System.IO.File.ReadAllBytes(path));
+                    var written = result.GetPixels32();
+                    UnityEngine.Object.DestroyImmediate(result);
+                    int changed = 0;
+                    for (int i = 0; i < pixels.Length; i++)
+                    {
+                        Check(written[i].g == pixels[i].g && written[i].b == pixels[i].b && written[i].a == pixels[i].a, "其他通道被改动");
+                        if (written[i].r == pixels[i].r) continue;
+                        changed++;
+                        // 三角形到 (57, 28) 为止，只允许多出采样用的一两个像素：旁边可能是其他网格的内容。
+                        Check(i % 128 <= 60 && i / 128 <= 31, "没画到的像素被改动");
+                    }
+                    Check(changed > 0, "贴图没有写入");
+                }
+                finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        /// <summary>编辑文件：同名网格按层级路径对应，对不上时不猜；名字唯一时换了层级、或旧文件没有路径也能对上。</summary>
+        private static void SameNameMeshes()
+        {
+            var type = typeof(StorageWriter).Assembly.GetType("OutlineSmoothNormalsGenerator.OutlineEditFile");
+            var eyeL = new Mesh { name = "Eye" };
+            var eyeR = new Mesh { name = "Eye" };
+            var body = new Mesh { name = "Body" };
+            try
+            {
+                System.Collections.IDictionary Match(string records, params (Mesh, string)[] model)
+                    => (System.Collections.IDictionary)type.GetMethod("Match").Invoke(
+                        JsonUtility.FromJson("{\"meshes\":[" + records + "]}", type), new object[] { new List<(Mesh, string)>(model) });
+                string Path(object record) => (string)record.GetType().GetField("path").GetValue(record);
+
+                const string both = "{\"mesh\":\"Eye\",\"path\":\"L/Eye\",\"shared\":true},{\"mesh\":\"Eye\",\"path\":\"R/Eye\",\"shared\":true}," +
+                                    "{\"mesh\":\"Body\",\"path\":\"Body\"}";
+                var match = Match(both, (eyeR, "R/Eye"), (body, "Root/Body"), (eyeL, "L/Eye"));
+                Check(match.Count == 3 && Path(match[eyeL]) == "L/Eye" && Path(match[eyeR]) == "R/Eye", "同名网格对应错误");
+                Check(!Match(both, (eyeL, "Other/Eye")).Contains(eyeL), "同名网格换了层级时不应去猜");
+                Check(Match(both, (eyeL, "L/Eye"), (eyeR, "L/Eye")).Count == 0, "名字与路径都相同时不应去猜");
+                Check(Match("{\"mesh\":\"Eye\"}", (eyeL, "L/Eye")).Contains(eyeL), "旧文件没有路径，名字唯一时应对上");
+                Check(Match("{\"mesh\":\"Eye\"}", (eyeL, "L/Eye"), (eyeR, "R/Eye")).Count == 0, "旧文件遇到同名网格时不应去猜");
+            }
+            finally
+            {
+                foreach (var mesh in new[] { eyeL, eyeR, body }) UnityEngine.Object.DestroyImmediate(mesh);
+            }
         }
 
         // ─────────────────────────────────────────────────────────────

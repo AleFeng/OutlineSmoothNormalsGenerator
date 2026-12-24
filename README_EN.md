@@ -82,7 +82,7 @@ The whole process happens inside the editor, with **live preview, normal-visuali
 | Auto-bake on import | Models matching the rules — **by filename suffix** (default `_Outline`) and **by folder path**, intersected when both are enabled — get smooth normals baked automatically on (re)import — **non-destructive**, no manual step. Configured in the tool's "Auto-Bake On Import" tab (stored under `ProjectSettings/`), with two extension delegates for custom match rules / custom storage. |
 | Mesh health check | Before generating / baking, scans and reports issues — missing normals, degenerate triangles, NaN, too many coincident vertices at one position, Read/Write disabled — with a confirm-before-generate on errors and auto-skip during auto-bake. |
 | Normal editing | Edit smooth-normal directions by hand in an isolated Scene view stage: rotate, average, smooth, aim at a target, copy / paste, reset, and more, with undo. Coincident vertices always move together, so the outline never cracks. |
-| Outline strength | Control the outline width per vertex by painting it with a brush, **all the way down to 0**. Stored in vertex color, the tangent, or a UV; it can also be converted to and from a width mask texture. |
+| Outline strength | Control the outline width per vertex by painting it with a brush, **all the way down to 0**. Stored in vertex color, the tangent, or a UV; you can also paint straight onto a width mask texture. |
 | Outline depth offset | Pushes the outline away from the camera: **inner lines around the nose or folds disappear while the silhouette stays**. Painted per vertex with the same brush. |
 | Edits survive model updates | Manual edits can be saved to an edit file next to the model and are put back on every import. Regenerating can keep them too. |
 | Live outline preview | Embedded preview viewport with left-drag orbit / scroll zoom / middle-drag pan; adjust outline width, color, plus model smoothness / metallic / base color and background color in real time. |
@@ -121,7 +121,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 This installs the latest commit on `main`. **To pin a version, append `#<tag>` at the very end of the URL** — it must come after `?path=`:
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.10.0
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.11.0
 ```
 
 See [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases) for available tags.
@@ -136,7 +136,8 @@ package in Package Manager → `Samples` → **import the one matching your pipe
 | Outline Shader (Built-in RP) & Demo | `OutlineSmoothNormalsGenerator/Outline Built-in` |
 
 They can coexist (different names), but a project has only one pipeline, so normally you
-only need the matching one. Each Sample includes a comparison demo scene.
+only need the matching one. Each Sample includes comparison demo
+scenes, including outline strength and depth offset.
 
 ### Other methods
 You can also download the repo and copy the whole `Packages/com.alefeng.outlinesmoothnormalsgenerator`

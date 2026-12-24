@@ -138,10 +138,12 @@ namespace OutlineSmoothNormalsGenerator
         {
             var  tool  = stage.Tool;
             bool depth = tool.Mode == OutlineEditMode.Depth;
+            if (!depth) DrawStrengthTarget(stage);
             if (!tool.CanPaint)
             {
-                EditorGUILayout.HelpBox(depth ? LocNormalEdit.DepthUnavailable : LocNormalEdit.StrengthUnavailable,
-                                        MessageType.Warning);
+                if (depth || !stage.Data.ToMask)
+                    EditorGUILayout.HelpBox(depth ? LocNormalEdit.DepthUnavailable : LocNormalEdit.StrengthUnavailable,
+                                            MessageType.Warning);
                 return;
             }
 
@@ -165,7 +167,43 @@ namespace OutlineSmoothNormalsGenerator
             Button(LocNormalEdit.BtnFillAll, LocNormalEdit.TipFillAll, () => tool.Fill(false));
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.HelpBox(depth ? LocNormalEdit.DepthBrushHelp : LocNormalEdit.BrushHelp, MessageType.None);
-            if (!depth) DrawMask(stage);
+            if (!depth && !stage.Data.ToMask) DrawMask(stage);
+        }
+
+        /// <summary>强弱画到网格还是遮罩贴图。会弹出对话框，因此都不在绘制途中切换。</summary>
+        private static void DrawStrengthTarget(OutlineNormalEditStage stage)
+        {
+            void Switch(bool toMask, Texture2D mask) => EditorApplication.delayCall += () =>
+            {
+                if (stage) stage.SetStrengthTarget(toMask, mask);
+            };
+
+            var data = stage.Data;
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.PrefixLabel(new GUIContent(LocNormalEdit.FieldPaintTo, LocNormalEdit.TipPaintTo));
+            using (new EditorGUI.DisabledScope(!stage.HasTextureUv))
+            {
+                bool toMask = GUILayout.Toolbar(data.ToMask ? 1 : 0, new[] { LocNormalEdit.PaintToMesh, LocNormalEdit.FieldMask },
+                                                EditorStyles.miniButton) == 1;
+                // 切到贴图时接着用上次那张。
+                if (toMask != data.ToMask) Switch(toMask, toMask && _mask && OutlineStrengthTexture.CanPaint(_mask) ? _mask : null);
+            }
+            EditorGUILayout.EndHorizontal();
+            if (!stage.HasTextureUv) EditorGUILayout.HelpBox(LocNormalEdit.MaskNoUv, MessageType.Info);
+            if (!data.ToMask) return;
+
+            EditorGUI.BeginChangeCheck();
+            var picked = (Texture2D)EditorGUILayout.ObjectField(LocNormalEdit.FieldMask, data.Mask, typeof(Texture2D), false,
+                                                                GUILayout.Height(EditorGUIUtility.singleLineHeight));
+            if (EditorGUI.EndChangeCheck())
+            {
+                _mask = picked;
+                Switch(true, picked);
+            }
+            if (!data.Mask)
+                DrawMaskSize(LocNormalEdit.BtnNewMask, LocNormalEdit.TipNewMask, stage, () => stage.SetStrengthTarget(true, _mask));
+            EditorGUILayout.HelpBox(LocNormalEdit.MaskTargetHelp, MessageType.Info);
+            GUILayout.Space(4);
         }
 
         private static readonly int[]    MaskSizes     = { 512, 1024, 2048, 4096 };
@@ -178,11 +216,7 @@ namespace OutlineSmoothNormalsGenerator
         {
             using (new EditorGUI.DisabledScope(!stage.HasTextureUv))
             {
-                EditorGUILayout.BeginHorizontal();
-                _maskSize = EditorGUILayout.IntPopup(LocNormalEdit.FieldMaskSize, _maskSize, MaskSizeNames, MaskSizes);
-                // 会弹出保存对话框，不能在绘制途中做。
-                Button(LocNormalEdit.BtnExportMask, LocNormalEdit.TipExportMask, () => EditorApplication.delayCall += () => ExportMask(stage));
-                EditorGUILayout.EndHorizontal();
+                DrawMaskSize(LocNormalEdit.BtnExportMask, LocNormalEdit.TipExportMask, stage, null);
 
                 EditorGUILayout.BeginHorizontal();
                 _mask = (Texture2D)EditorGUILayout.ObjectField(LocNormalEdit.FieldMask, _mask, typeof(Texture2D), false,
@@ -191,22 +225,23 @@ namespace OutlineSmoothNormalsGenerator
                     Button(LocNormalEdit.BtnImportMask, LocNormalEdit.TipImportMask, () => stage.ImportStrength(_mask));
                 EditorGUILayout.EndHorizontal();
             }
-            if (!stage.HasTextureUv)
-                EditorGUILayout.HelpBox(LocNormalEdit.MaskNoUv, MessageType.Info);
         }
 
-        private static void ExportMask(OutlineNormalEditStage stage)
+        /// <summary>贴图分辨率与「把当前强弱存成贴图」按钮。</summary>
+        private static void DrawMaskSize(string button, string tooltip, OutlineNormalEditStage stage, System.Action onSaved)
         {
-            if (!stage) return;
-            string path = EditorUtility.SaveFilePanelInProject(LocNormalEdit.BtnExportMask, stage.MeshName + "_OutlineWidth",
-                                                               "png", LocNormalEdit.TipExportMask);
-            if (string.IsNullOrEmpty(path)) return;
-
-            int wrong = stage.ExportStrength(path, _maskSize, out _mask);
-            Debug.Log($"{LocLog.Prefix} {LocNormalEdit.LogMaskExported(path)}", _mask);
-            if (wrong > 0)
-                EditorUtility.DisplayDialog(LocNormalEdit.DialogMaskTitle,
-                                            LocNormalEdit.DialogMaskBody(wrong, stage.PointCount), LocWindow.BtnOk);
+            EditorGUILayout.BeginHorizontal();
+            _maskSize = EditorGUILayout.IntPopup(LocNormalEdit.FieldMaskSize, _maskSize, MaskSizeNames, MaskSizes);
+            // 会弹出保存对话框，不能在绘制途中做。
+            Button(button, tooltip, () => EditorApplication.delayCall += () =>
+            {
+                if (!stage) return;
+                string path = EditorUtility.SaveFilePanelInProject(button, stage.MeshName + "_OutlineWidth", "png", tooltip);
+                if (string.IsNullOrEmpty(path)) return;
+                _mask = stage.ExportStrength(path, _maskSize);
+                onSaved?.Invoke();
+            });
+            EditorGUILayout.EndHorizontal();
         }
 
         private static readonly string[] AxisNames = { "X", "Y", "Z" };
@@ -227,8 +262,11 @@ namespace OutlineSmoothNormalsGenerator
 
             string axis = AxisNames[tool.SymmetryAxis];
             EditorGUILayout.BeginHorizontal();
-            Button(LocNormalEdit.BtnMirrorSide(axis, true), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(true));
-            Button(LocNormalEdit.BtnMirrorSide(axis, false), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(false));
+            using (new EditorGUI.DisabledScope(tool.Mode != OutlineEditMode.Direction && !tool.CanPaint))
+            {
+                Button(LocNormalEdit.BtnMirrorSide(axis, true), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(true));
+                Button(LocNormalEdit.BtnMirrorSide(axis, false), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(false));
+            }
             EditorGUILayout.EndHorizontal();
         }
 

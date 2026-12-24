@@ -162,11 +162,87 @@ namespace OutlineSmoothNormalsGenerator
             "色：青 = 0、赤 = 1。");
 
         public static string StrengthUnavailable => OutlineLocale.Pick(
-            "当前设置没有地方存放强弱。请退出编辑，在工具窗口的「描边强弱通道」里选一个顶点色通道，再重新进入。",
-            "There is nowhere to store strength with the current settings. Exit, pick a vertex " +
-            "color channel under Outline Strength Channel in the tool window, then start again.",
-            "現在の設定では強弱を保存する場所がありません。編集を終了し、ツールウィンドウの" +
-            "「アウトライン強弱のチャンネル」で頂点カラーチャンネルを選んでから、もう一度開いてください。");
+            "当前设置在网格上没有地方存放强弱。可以改为画到遮罩贴图；或退出编辑，在工具窗口的「描边强弱通道」" +
+            "里选一个顶点色通道，再重新进入。",
+            "The current settings leave nowhere on the mesh to store strength. Paint to a mask " +
+            "texture instead, or exit, pick a vertex color channel under Outline Strength Channel in " +
+            "the tool window and start again.",
+            "現在の設定では、メッシュに強弱を保存する場所がありません。マスク画像に塗るか、編集を終了して" +
+            "ツールウィンドウの「アウトライン強弱のチャンネル」で頂点カラーチャンネルを選んでから、" +
+            "もう一度開いてください。");
+
+        // ── 画到哪里 ──────────────────────────────────────────────────
+        public static string FieldPaintTo => OutlineLocale.Pick("画到", "Paint to", "塗り先");
+        public static string TipPaintTo => OutlineLocale.Pick(
+            "网格：强弱存进网格的通道。\n遮罩贴图：直接改写一张 PNG 贴图的 R 通道，网格上的强弱不变。",
+            "Mesh: store the strength in a channel of the mesh.\nMask texture: write straight into the " +
+            "R channel of a PNG texture. Strength on the mesh is not changed.",
+            "メッシュ：強弱をメッシュのチャンネルに保存します。\nマスク画像：PNG 画像の R チャンネルに" +
+            "直接書き込みます。メッシュ側の強弱は変更しません。");
+        public static string PaintToMesh => OutlineLocale.Pick("网格", "Mesh", "メッシュ");
+
+        public static string BtnNewMask => OutlineLocale.Pick("新建贴图", "New texture", "新規作成");
+        public static string TipNewMask => OutlineLocale.Pick(
+            "新建一张遮罩贴图并开始在上面画。网格上已有的强弱会带过去。",
+            "Create a mask texture and start painting on it. Strength already on the mesh is carried over.",
+            "マスク画像を新しく作成して塗り始めます。メッシュにある強弱は引き継がれます。");
+
+        public static string MaskTargetHelp => OutlineLocale.Pick(
+            "点「应用」时直接写入这张贴图的 R 通道，只改画过的部分，「还原本次修改」不能退回贴图。\n" +
+            "材质的 Outline Strength Source 要设为 Width Mask，并指定同一张贴图。",
+            "Apply writes straight into the R channel of this texture and only changes what you " +
+            "painted. Revert cannot undo it.\n" +
+            "On the material, set Outline Strength Source to Width Mask and assign the same texture.",
+            "「適用」を押すと、この画像の R チャンネルのうち塗った部分だけに直接書き込みます。" +
+            "「今回の変更を元に戻す」では画像は戻せません。\n" +
+            "マテリアルの Outline Strength Source を Width Mask にして、同じ画像を割り当ててください。");
+
+        public static string DialogMaskFailedTitle => OutlineLocale.Pick(
+            "无法画到这张贴图", "Cannot paint on this texture", "この画像には塗れません");
+
+        public static string DialogMaskFormatBody(string texture) => OutlineLocale.Fmt(
+            "「{0}」不是 8-bit 的 PNG 文件，或带有非标准的伽马信息（gAMA）。\n\n请先另存为普通的 8-bit PNG，或在面板里新建一张。",
+            "\"{0}\" is not an 8-bit PNG file, or it carries non-standard gamma information (gAMA).\n\n" +
+            "Save it as a plain 8-bit PNG first, or create a new one in the panel.",
+            "「{0}」は 8-bit の PNG ファイルではないか、標準でないガンマ情報（gAMA）を含んでいます。\n\n" +
+            "通常の 8-bit PNG として保存し直すか、パネルで新しく作成してください。", texture);
+
+        public static string DialogMaskFailedBody(string path, string reason) => OutlineLocale.Fmt(
+            "写入贴图失败，画的内容还在，没有应用：\n{0}\n\n{1}\n\n如果文件被版本管理设为只读，请先签出。",
+            "The texture could not be written. What you painted is still here and has not been " +
+            "applied:\n{0}\n\n{1}\n\nIf version control keeps the file read-only, check it out first.",
+            "画像に書き込めませんでした。塗った内容は残っており、まだ適用されていません：\n{0}\n\n{1}\n\n" +
+            "バージョン管理で読み取り専用になっている場合は、先にチェックアウトしてください。", path, reason);
+
+        public static string DialogMaskRetryBody(string path, string reason) => OutlineLocale.Fmt(
+            "写入贴图失败：\n{0}\n\n{1}\n\n如果文件被版本管理设为只读，请先签出，再点「重试」。\n" +
+            "放弃贴图会丢掉画的强弱，其余编辑仍会应用到网格。",
+            "The texture could not be written:\n{0}\n\n{1}\n\nIf version control keeps the file read-only, " +
+            "check it out first, then press Retry.\n" +
+            "Skipping the texture loses the painted strength. Your other edits are still applied to the mesh.",
+            "画像に書き込めませんでした：\n{0}\n\n{1}\n\nバージョン管理で読み取り専用になっている場合は、先に" +
+            "チェックアウトしてから「再試行」を押してください。\n" +
+            "画像をあきらめると塗った強弱は失われますが、ほかの編集はメッシュに適用されます。", path, reason);
+        public static string BtnRetry    => OutlineLocale.Pick("重试", "Retry", "再試行");
+        public static string BtnSkipMask => OutlineLocale.Pick("放弃贴图", "Skip texture", "画像をあきらめる");
+
+        public static string LogMaskPainted(string path) => OutlineLocale.Fmt(
+            "已把画的强弱写入遮罩贴图：{0}",
+            "Wrote the painted strength to the mask texture: {0}",
+            "塗った強弱をマスク画像に書き込みました：{0}", path);
+
+        public static string DialogSwitchTitle => OutlineLocale.Pick(
+            "放弃还没应用的强弱？", "Discard unapplied strength?", "未適用の強弱を破棄しますか？");
+        public static string DialogSwitchBody => OutlineLocale.Pick(
+            "画好的强弱还没有应用。切换后会丢掉，但可以撤销切换。\n\n" +
+            "想保留的话，先点「应用」再重新进入；要转到贴图上，用「导出遮罩贴图」。",
+            "The painted strength has not been applied. Switching discards it, though you can undo the " +
+            "switch.\n\n" +
+            "To keep it, press Apply and start again. To move it to a texture, use Export mask.",
+            "塗った強弱はまだ適用されていません。切り替えると破棄されますが、切り替えは元に戻せます。\n\n" +
+            "残すには、先に「適用」してから開き直してください。画像に移すには「マスクを書き出し」を使います。");
+        public static string BtnSwitch => OutlineLocale.Pick("切换", "Switch", "切り替え");
+        public static string UndoTarget => OutlineLocale.Pick("切换画到哪里", "Change Paint Target", "塗り先を変更");
 
         // ── 与遮罩贴图互转 ────────────────────────────────────────────
         public static string FieldMaskSize => OutlineLocale.Pick("贴图分辨率", "Texture size", "解像度");
@@ -187,10 +263,9 @@ namespace OutlineSmoothNormalsGenerator
             "テクスチャの R チャンネルの内容で現在の強弱を置き換えます。続けて塗ることもできます。");
 
         public static string MaskNoUv => OutlineLocale.Pick(
-            "这个网格没有可用的贴图 UV（TEXCOORD0），不能与遮罩贴图互转。",
-            "This mesh has no usable texture UV (TEXCOORD0), so it cannot be converted to or from a " +
-            "mask texture.",
-            "このメッシュには使えるテクスチャ UV（TEXCOORD0）がないため、マスク画像と変換できません。");
+            "这个网格没有可用的贴图 UV（TEXCOORD0），不能使用遮罩贴图。",
+            "This mesh has no usable texture UV (TEXCOORD0), so mask textures cannot be used.",
+            "このメッシュには使えるテクスチャ UV（TEXCOORD0）がないため、マスク画像は使えません。");
 
         public static string LogMaskExported(string path) => OutlineLocale.Fmt(
             "已导出遮罩贴图：{0}\n使用时把材质的 Outline Strength Source 设为 Width Mask，再指定这张贴图。",
@@ -203,25 +278,25 @@ namespace OutlineSmoothNormalsGenerator
             "贴图与画的有出入", "The texture differs from what you painted", "画像と塗った内容に差があります");
 
         public static string DialogMaskBody(int wrong, int total) => OutlineLocale.Fmt(
-            "贴图已导出。但有 {0} / {1} 个点从贴图读回的强弱与画的明显不同，常见原因：\n\n" +
+            "贴图已写好。但有 {0} / {1} 个点从贴图读回的强弱与画的明显不同，常见原因：\n\n" +
             "· 贴图 UV 有重叠（如左右共用一半贴图），两处只能存同一个值；\n" +
             "· 贴图分辨率不够，细小部位挤在一起。\n\n" +
-            "可以提高分辨率重新导出；UV 重叠时请改用顶点色或随法线存储。",
+            "可以换用分辨率更高的贴图；UV 重叠时请改用顶点色或随法线存储。",
 
-            "The texture was exported, but {0} of {1} point(s) read back a clearly different " +
+            "The texture was written, but {0} of {1} point(s) read back a clearly different " +
             "strength. Common causes:\n\n" +
             "· The texture UV overlaps (for example both sides share one half), so both places can " +
             "only hold one value.\n" +
             "· The resolution is too low and small parts run together.\n\n" +
-            "Try exporting at a higher resolution. If the UV overlaps, store the strength in vertex " +
+            "Try a texture with a higher resolution. If the UV overlaps, store the strength in vertex " +
             "color or with the normal instead.",
 
-            "画像は書き出しましたが、{1} 点のうち {0} 点で、読み戻した強弱が塗った値と明らかに異なり" +
+            "画像に書き込みましたが、{1} 点のうち {0} 点で、読み戻した強弱が塗った値と明らかに異なり" +
             "ます。よくある原因：\n\n" +
             "· テクスチャ UV が重なっている（左右で半分を共有しているなど）と、両方に同じ値しか" +
             "保存できません。\n" +
             "· 解像度が足りず、細かい部分が混ざっている。\n\n" +
-            "解像度を上げて書き出し直してください。UV が重なっている場合は、頂点カラーまたは法線と" +
+            "解像度の高い画像を使ってください。UV が重なっている場合は、頂点カラーまたは法線と" +
             "一緒の保存を使ってください。", wrong, total);
 
         public static string UndoImportMask => OutlineLocale.Pick("读入遮罩贴图", "Import Mask Texture", "マスク画像を読み込み");

@@ -19,6 +19,14 @@ namespace OutlineSmoothNormalsGenerator
         /// <summary>描边强弱 [0,1]。</summary>
         public float[] Strength;
 
+        /// <summary>
+        /// 强弱画到遮罩贴图而不是网格。放在这里，撤销才能连同 <see cref="Strength"/> 一起退回切换之前。
+        /// </summary>
+        public bool ToMask;
+
+        /// <summary>画到哪张贴图。选了画到贴图、但还没指定时为 null。</summary>
+        public Texture2D Mask;
+
         /// <summary>描边深度偏移 [0,1]，0 = 不偏移。</summary>
         public float[] Depth;
 

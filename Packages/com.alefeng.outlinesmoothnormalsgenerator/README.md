@@ -72,7 +72,7 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   ├── OutlineSmoothNormalsCodec.cs                 ← 存储格式编解码（.hlsl 的 C# 镜像）
 │   ├── StorageWriter.cs                             ← 写入顶点色 / 切线 / TEXCOORD
 │   ├── OutlineBakeConfig.cs                         ← 存储设置（写到哪、怎么写）
-│   ├── OutlineMeshSession.cs                        ← 未保存与手动编辑状态，重新编译后保留
+│   ├── OutlineMeshSession.cs                        ← 未保存与手动编辑状态、还原快照，重新编译后保留
 │   ├── OutlineEditFile.cs                           ← 编辑文件（模型旁的 .osnedits）
 │   ├── OutlineEditSet.cs                            ← 取出手动编辑并套用到更新后的模型
 │   ├── OutlineNormalsImportProcessor.cs             ← 导入时自动烘焙（AssetPostprocessor + 扩展钩子）
@@ -83,7 +83,7 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   │   ├── OutlineNormalEditData.cs                 ← 可撤销的编辑状态
 │   │   ├── OutlineNormalEditTool.cs                 ← 选择、旋转手柄、快捷键
 │   │   ├── OutlineStrengthBrush.cs                  ← 强弱与深度偏移的画刷
-│   │   ├── OutlineStrengthTexture.cs                ← 强弱与遮罩贴图互转
+│   │   ├── OutlineStrengthTexture.cs                ← 强弱与遮罩贴图互转、直接画到贴图
 │   │   ├── OutlineMirror.cs                         ← 左右对称
 │   │   ├── OutlineNormalOps.cs                      ← 方向、衰减与画刷的运算
 │   │   ├── OutlineNormalEditView.cs                 ← 线段与点的显示
@@ -139,6 +139,16 @@ com.alefeng.outlinesmoothnormalsgenerator/
 两者可以共存（名字不同），但一个项目只有一个管线，通常只需导入对应的那个。
 
 ![Package Manager 里本包的 Samples 页，点 Import 导入](./Docs~/Images/samples_import.png)
+
+每个 Sample 都带演示场景：
+
+| 场景 | 内容 |
+| --- | --- |
+| `OutlineDemo` | 原始法线、平滑法线、法线可视化的对照 |
+| `OutlineStrengthDepthDemo` | [描边强弱](#描边强弱)与[描边深度偏移](#描边深度偏移)的对照。每一对用的是同一个网格，差别只在材质设置 |
+| `UnityChan`（仅 URP） | 角色效果 |
+
+![OutlineStrengthDepthDemo 场景：左边两束头发，用了强弱的一束发梢收尖；右边两个头，用了深度偏移的一个没有鼻子的内部线](./Docs~/Images/demo_strength_depth.png)
 
 > 工具本体在核心包里，菜单 **`Tools > Smooth Normal Generator`** 在包安装后即可用；
 > 导入 Sample 只是为了拿到描边 Shader，与工具菜单是否出现无关。
@@ -406,9 +416,9 @@ com.alefeng.outlinesmoothnormalsgenerator/
 | --- | --- | --- | --- |
 | **随法线** | 切线存储：`tangent.w`；UV 存储：同一通道的 `z` | 方向存在切线或 UV 时 | UV 存储每顶点多 4 字节；方向存顶点色时不可用 |
 | **顶点色** | `R / G / B / A` 任一通道 | 最通用，也可以在 DCC 里画好随 FBX 导入 | 占一个 8-bit 顶点色通道 |
-| **宽度遮罩贴图** | 灰度贴图的 R 通道，按 `TEXCOORD0` 采样 | 想在绘图软件里画，或已有现成的遮罩贴图 | 顶点阶段多一次贴图采样；贴图 UV 重叠处只能存同一个值 |
+| **宽度遮罩贴图** | 灰度贴图的 R 通道，按 `TEXCOORD0` 采样 | 网格上没有空闲通道，或想在绘图软件里画 | 顶点阶段多一次贴图采样；贴图 UV 重叠处只能存同一个值 |
 
-前两种用[法线编辑](#法线编辑)里的画刷绘制，画好后也可以[导出成遮罩贴图](#与遮罩贴图互转)。描边只在**顶点**上取宽度，所以精细程度取决于顶点密度，
+三种都可以用[法线编辑](#法线编辑)里的画刷绘制，贴图也能[直接在模型上画](#直接画到遮罩贴图)。描边只在**顶点**上取宽度，所以精细程度取决于顶点密度，
 换成贴图也不会更细。
 
 ### 材质设置
@@ -516,9 +526,23 @@ com.alefeng.outlinesmoothnormalsgenerator/
 | 笔刷大小 | `[` / `]`，或面板滑杆 |
 | 填充 | 把选中的点（在「法线方向」里选）或整个网格设为目标值 |
 
+### 直接画到遮罩贴图
+
+网格上没有空闲通道，或本来就在用宽度遮罩贴图时，把「描边强弱」面板顶部的**画到**改成**遮罩贴图**：
+
+1. 指定一张贴图，或点 **`新建贴图`**。
+2. 照常涂抹。
+3. 点 **`应用`**，画过的部分直接写进这张贴图。
+
+- 只改 R 通道里画过的部分，其余像素和 G / B / A 通道不变，因此可以和别的遮罩合在一张图里。
+- 不修改网格上的强弱，也不需要选强弱通道。材质的 **Outline Strength Source** 设为 `Width Mask`，并指定同一张贴图。
+- 应用前可以照常撤销；应用后立即写入文件，「还原本次修改」不能退回贴图。
+- 网格要有贴图 UV（`TEXCOORD0`），贴图只支持 8-bit PNG。
+- 左右两侧共用同一块贴图 UV 时，请打开[对称](#对称与衰减)再画，否则另一侧会跟着变。应用后会自动读回核对，有出入时提示。
+
 ### 与遮罩贴图互转
 
-「描边强弱」面板的下方可以：
+「画到」选**网格**时，「描边强弱」面板的下方可以：
 
 - **导出遮罩贴图**：把画好的强弱按贴图 UV（`TEXCOORD0`）存成灰度图。用它时把材质的 **Outline Strength Source**
   设为 `Width Mask`，再指定这张贴图。
@@ -565,7 +589,8 @@ com.alefeng.outlinesmoothnormalsgenerator/
 
 表面变形后，手动编辑的方向会跟着表面一起转动。
 
-> 编辑文件靠网格名区分，同一个模型里有同名网格时不能使用。
+> 同一个模型里有同名网格时，靠它们在模型里的层级路径区分。改了其中某个的层级，它的编辑就对应不上，
+> Console 会提醒。这样的编辑文件需要 `1.11.0` 或更高版本才能读取。
 
 ### 从其他网格套用编辑
 
@@ -719,7 +744,7 @@ static class MyOutlineAutoBake
 
 > **本工具不依赖 Unity 的 Undo。** `Undo.RecordObject` 并不可靠地跟踪网格顶点数据，
 > 对不可变的导入子资产更是完全无效。「还原本次修改」是工具自己的会话快照，
-> 请以它为准 —— 关闭窗口或切换目标后快照即失效。
+> 请以它为准 —— 重新编译脚本后仍可还原，切换目标或重启 Unity 后失效。
 > [法线编辑](#法线编辑)舞台内的操作是例外：那里撤销的是独立的编辑数据，`Ctrl+Z` 可以放心使用。
 
 清除操作在各存储模式的面板内（顶点色可按通道对清除；切线可「重算切线」恢复出

@@ -76,17 +76,17 @@ namespace OutlineSmoothNormalsGenerator
                 : DefaultRule(assetPath, settings));
             if (!shouldBake && editFile == null) return;
 
-            var meshes = CollectMeshes(root);
+            var meshes  = OutlineEditFile.MeshesOf(root);
+            var records = editFile?.Match(meshes) ?? new Dictionary<Mesh, OutlineEditFile.Record>();
             if (editFile != null)
-                foreach (var record in editFile.Records)
-                    if (!meshes.Exists(m => m.name == record.mesh))
-                        Debug.LogWarning($"{LocLog.Prefix} {LocEditFile.LogMeshGone(assetPath, record.mesh)}");
+                foreach (var gone in editFile.Records.Except(records.Values))
+                    Debug.LogWarning($"{LocLog.Prefix} {LocEditFile.LogMeshGone(assetPath, gone.Label)}");
             if (meshes.Count == 0) return;
 
             int baked = 0, skipped = 0, restored = 0, restoredPoints = 0;
-            foreach (var mesh in meshes)
+            foreach (var (mesh, _) in meshes)
             {
-                var record = editFile?.Find(mesh.name);
+                records.TryGetValue(mesh, out var record);
                 if (record == null && !shouldBake) continue;
                 var config = record?.config ?? settings.BakeConfig;
 
@@ -219,27 +219,6 @@ namespace OutlineSmoothNormalsGenerator
             // assetPath 由 Unity 给出，恒为 '/' 分隔；folder 来自 UI，统一一次以防手输反斜杠。
             string root = folder.Replace('\\', '/').TrimEnd('/') + "/";
             return assetPath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // ═══════════════════════════════════════════════════════════════
-        //  网格收集
-        // ═══════════════════════════════════════════════════════════════
-        private static List<Mesh> CollectMeshes(GameObject root)
-        {
-            var seen = new HashSet<Mesh>();
-            var list = new List<Mesh>();
-
-            foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
-                AddMesh(mf.sharedMesh, seen, list);
-            foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                AddMesh(smr.sharedMesh, seen, list);
-
-            return list;
-        }
-
-        private static void AddMesh(Mesh mesh, HashSet<Mesh> seen, List<Mesh> list)
-        {
-            if (mesh != null && seen.Add(mesh)) list.Add(mesh);
         }
 
         // 存储空间一并写进汇总日志：它决定材质该怎么解，排查描边偏斜时是第一条要确认的信息。

@@ -7,7 +7,8 @@ using UnityEngine;
 namespace OutlineSmoothNormalsGenerator
 {
     /// <summary>
-    /// 本次编辑器会话里各网格的状态：有没有未保存的改动、方向是否手动改过、数据是按什么设置写的。
+    /// 本次编辑器会话里各网格的状态：有没有未保存的改动、方向是否手动改过、数据是按什么设置写的，
+    /// 以及「还原本次修改」用的快照。
     ///
     /// 状态跟着【网格】走，不跟窗口走：切换选中对象、最大化 Scene 视图（会重建停靠的窗口）、
     /// 重新编译脚本之后都必须还在，否则用户会以为改动已经落盘。
@@ -30,9 +31,35 @@ namespace OutlineSmoothNormalsGenerator
             public OutlineBakeConfig Config;
         }
 
+        /// <summary>
+        /// 改动之前的网格，供「还原本次修改」使用。
+        ///
+        /// 为什么不用 Undo：Undo.RecordObject 依赖 SerializedObject 差分，而网格几何存在打包的
+        /// 原生数据块里，顶点数组的撤销并不可靠；对不可变的 FBX 导入子资产更是完全无能为力。
+        ///
+        /// 只还原本工具会写的通道（顶点色、切线、TEXCOORD），不碰顶点 / 三角形等几何数据。
+        /// </summary>
+        [Serializable]
+        private class Snapshot
+        {
+            public Mesh Mesh;
+
+            /// <summary>隐藏的副本。由引擎保管就能跨重新编译保留，不必把大数组逐个序列化。</summary>
+            public Mesh Copy;
+
+            /// <summary>当时的「手动改过」标记与写入设置，随数据一起退回。</summary>
+            public List<string> ManualEdits;
+            public bool HasConfig;
+            public OutlineBakeConfig Config;
+
+            /// <summary>抓快照时就已有未保存的改动。</summary>
+            public bool WasDirty;
+        }
+
         [SerializeField] private List<Mesh> dirty = new List<Mesh>();
         [SerializeField] private List<EditRecord> edits = new List<EditRecord>();
         [SerializeField] private List<ConfigRecord> configs = new List<ConfigRecord>();
+        [SerializeField] private List<Snapshot> snapshots = new List<Snapshot>();
 
         public static bool IsDirty(Mesh mesh) => instance.dirty.Contains(mesh);
 
@@ -64,8 +91,98 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         private static OutlineEditFile.Record EditFileRecord(Mesh mesh)
-            => GetWritability(mesh, out string path) == MeshWritability.ImportedSubAsset
-                ? OutlineEditFile.Load(path)?.Find(mesh.name) : null;
+            => GetWritability(mesh, out string path) == MeshWritability.ImportedSubAsset &&
+               OutlineEditFile.Load(path) is OutlineEditFile file &&
+               file.Match(OutlineEditFile.MeshesOf(AssetDatabase.LoadAssetAtPath<GameObject>(path)))
+                   .TryGetValue(mesh, out var record) ? record : null;
+
+        // ─────────────────────────────────────────────────────────────
+        //  还原快照
+        // ─────────────────────────────────────────────────────────────
+        /// <summary>
+        /// 批量生成会一次改动多个网格，因此每个网格各存一份，还原时一起退回。
+        /// </summary>
+        public static bool HasSnapshots => instance.snapshots.Count > 0;
+
+        /// <summary>改动网格之前调用。已有的会被覆盖：始终以最近一次改动之前的状态为准。</summary>
+        public static void CaptureSnapshot(Mesh mesh)
+        {
+            DropSnapshots(m => m == mesh);
+
+            var copy = Instantiate(mesh);
+            copy.hideFlags = HideFlags.HideAndDontSave;
+            copy.ClearBlendShapes();   // 用不到，却可能比网格本身还大
+
+            var config = ConfigOf(mesh);
+            instance.snapshots.Add(new Snapshot
+            {
+                Mesh = mesh, Copy = copy, ManualEdits = ManualEdits(mesh).ToList(),
+                HasConfig = config.HasValue, Config = config.GetValueOrDefault(), WasDirty = IsDirty(mesh),
+            });
+        }
+
+        /// <summary>作废符合条件的快照。原网格已不存在的一并清掉。</summary>
+        public static void DropSnapshots(Predicate<Mesh> which)
+        {
+            foreach (var snap in instance.snapshots.FindAll(s => !s.Mesh || which(s.Mesh)))
+            {
+                instance.snapshots.Remove(snap);
+                DestroyImmediate(snap.Copy);
+            }
+        }
+
+        /// <summary>把所有有快照的网格退回去并清空快照，返回退回了哪些网格。</summary>
+        public static List<Mesh> RestoreSnapshots()
+        {
+            var restored = new List<Mesh>();
+            foreach (var snap in instance.snapshots)
+            {
+                var mesh = snap.Mesh;
+                if (!mesh || !snap.Copy) continue;
+
+                // 空数组即代表「该通道原本就没有数据」，赋回去正好清空。
+                mesh.colors32 = snap.Copy.colors32;
+                mesh.tangents = snap.Copy.tangents;
+                for (int channel = 0; channel < 8; channel++) CopyUv(snap.Copy, mesh, channel);
+                SetManualEdits(mesh, snap.ManualEdits);
+                SetConfig(mesh, snap.HasConfig ? snap.Config : (OutlineBakeConfig?)null);
+
+                // 退回后的数据是否与磁盘一致：当时本就没保存，或之后保存过（磁盘上是更新的
+                // 版本），都仍需保存。一律当成「已保存」会让改动悄悄丢掉。
+                EditorUtility.SetDirty(mesh);
+                SetDirty(mesh, snap.WasDirty || !IsDirty(mesh));
+                restored.Add(mesh);
+            }
+            DropSnapshots(_ => true);
+            return restored;
+        }
+
+        /// <summary>
+        /// 按原来的分量数复制一个 TEXCOORD 通道。
+        ///
+        /// 不能一律用 <c>SetUVs(i, List&lt;Vector4&gt;)</c>：Unity 严格按传入列表的类型设定该通道的
+        /// 分量数，那样还原一次就会把每个非空 UV 通道统统撑成 4 分量 —— 包括 FBX 的主贴图 UV，
+        /// 而且对 .asset 网格会直接落盘。分量数还是本工具识别 UV 里装的是什么的唯一线索。
+        /// </summary>
+        private static void CopyUv(Mesh from, Mesh to, int channel)
+        {
+            int dim = from.GetVertexAttributeDimension(UnityEngine.Rendering.VertexAttribute.TexCoord0 + channel);
+            if (dim == 4) Copy<Vector4>(from.GetUVs, to.SetUVs);
+            else if (dim == 3) Copy<Vector3>(from.GetUVs, to.SetUVs);
+            else
+            {
+                // SetUVs 只有 2 / 3 / 4 分量的重载。1 分量按 2 分量写回，多一个恒为 0 的分量。
+                if (dim == 1) Debug.LogWarning($"{LocLog.Prefix} {LocWindow.LogUvDimFallback(to.name, channel, dim)}", to);
+                Copy<Vector2>(from.GetUVs, to.SetUVs);   // 空列表写回去正好清空
+            }
+
+            void Copy<T>(Action<int, List<T>> get, Action<int, List<T>> set)
+            {
+                var values = new List<T>();
+                get(channel, values);
+                set(channel, values);
+            }
+        }
 
         // ─────────────────────────────────────────────────────────────
         //  模型重新导入
@@ -90,6 +207,7 @@ namespace OutlineSmoothNormalsGenerator
             instance.dirty.RemoveAll(Affected);
             instance.edits.RemoveAll(r => Affected(r.Mesh));
             instance.configs.RemoveAll(r => Affected(r.Mesh));
+            DropSnapshots(Affected);   // 顶点数都可能变了，不能再写回去
             ModelsReimported?.Invoke(imported);
         }
 

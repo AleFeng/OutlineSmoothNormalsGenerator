@@ -35,20 +35,6 @@ namespace OutlineSmoothNormalsGenerator
         public static string DialogCannotSaveTitle => OutlineLocale.Pick(
             "无法保存到编辑文件", "Cannot save to the edit file", "編集ファイルに保存できません");
 
-        public static string DialogDuplicateNamesBody(string model, string names) => OutlineLocale.Fmt(
-            "模型「{0}」里有同名的网格（{1}），编辑文件靠名字区分，无法对应。\n\n" +
-            "请在建模软件里改成不同的名字，或改用「另存为独立 Mesh」。",
-
-            "The model \"{0}\" contains meshes that share a name ({1}). Edit files tell meshes " +
-            "apart by name, so they cannot be matched.\n\n" +
-            "Give them different names in your modeling software, or use Duplicate to standalone " +
-            "Mesh instead.",
-
-            "モデル「{0}」に同じ名前のメッシュ（{1}）があります。編集ファイルは名前で区別するため、" +
-            "対応付けできません。\n\n" +
-            "モデリングソフトで別の名前に変えるか、「独立した Mesh として保存」を使ってください。",
-            model, names);
-
         public static string Unreadable(string path) => OutlineLocale.Fmt(
             "编辑文件无法读取，可能已损坏，或由更新版本的插件生成：{0}",
             "The edit file cannot be read. It may be damaged, or created by a newer version of " +
@@ -135,11 +121,11 @@ namespace OutlineSmoothNormalsGenerator
             "いません。該当する部分を確認してください。", mesh, missed, total);
 
         public static string LogMeshGone(string path, string mesh) => OutlineLocale.Fmt(
-            "编辑文件里的网格「{1}」在模型中找不到，可能已改名或删除：{0}",
+            "编辑文件里的网格「{1}」在模型中找不到，可能已改名、换了层级或删除：{0}",
             "The mesh \"{1}\" in the edit file no longer exists in the model. It may have been " +
-            "renamed or removed: {0}",
-            "編集ファイル内のメッシュ「{1}」がモデルに見つかりません。名前の変更または削除の" +
-            "可能性があります：{0}", path, mesh);
+            "renamed, moved in the hierarchy or removed: {0}",
+            "編集ファイル内のメッシュ「{1}」がモデルに見つかりません。名前や階層の変更、または" +
+            "削除の可能性があります：{0}", path, mesh);
 
         public static string LogUnsavedLost(string meshes) => OutlineLocale.Fmt(
             "模型已重新导入，以下网格尚未保存的改动已被还原：{0}",

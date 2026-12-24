@@ -62,7 +62,7 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   ├── OutlineSmoothNormalsCodec.cs                 ← Storage-format codec (C# mirror of the .hlsl)
 │   ├── StorageWriter.cs                             ← Writes vertex color / tangent / TEXCOORD
 │   ├── OutlineBakeConfig.cs                         ← Storage settings (where and how to write)
-│   ├── OutlineMeshSession.cs                        ← Unsaved / edited state, survives recompiling
+│   ├── OutlineMeshSession.cs                        ← Unsaved / edited state and revert snapshots, survives recompiling
 │   ├── OutlineEditFile.cs                           ← Edit files (.osnedits next to the model)
 │   ├── OutlineEditSet.cs                            ← Extracts manual edits and applies them to an updated model
 │   ├── OutlineNormalsImportProcessor.cs             ← Auto-bake on import (AssetPostprocessor + hooks)
@@ -73,7 +73,7 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   │   ├── OutlineNormalEditData.cs                 ← Undoable editing state
 │   │   ├── OutlineNormalEditTool.cs                 ← Selection, rotation handle, shortcuts
 │   │   ├── OutlineStrengthBrush.cs                  ← Brush for strength and depth offset
-│   │   ├── OutlineStrengthTexture.cs                ← Converts strength to and from a mask texture
+│   │   ├── OutlineStrengthTexture.cs                ← Converts strength to and from a mask texture, paints on textures
 │   │   ├── OutlineMirror.cs                         ← Symmetry
 │   │   ├── OutlineNormalOps.cs                      ← Direction, falloff and brush operations
 │   │   ├── OutlineNormalEditView.cs                 ← Drawing of segments and points
@@ -124,6 +124,16 @@ The core package **does not include** the outline shader — that would tie the 
 They can coexist (different names), but a project has only one pipeline, so normally you only need the matching one.
 
 ![The Samples tab of this package in the Package Manager; click Import](./Docs~/Images/samples_import.png)
+
+Each Sample comes with demo scenes:
+
+| Scene | Contents |
+| --- | --- |
+| `OutlineDemo` | Original normals, smooth normals, and a normal visualization side by side |
+| `OutlineStrengthDepthDemo` | [Outline strength](#outline-strength) and [outline depth offset](#outline-depth-offset) side by side. Each pair uses the same mesh; only the material settings differ |
+| `UnityChan` (URP only) | The effect on a character |
+
+![The OutlineStrengthDepthDemo scene: on the left two tufts of hair, the one using strength tapers to a point; on the right two heads, the one using depth offset has no inner line around the nose](./Docs~/Images/demo_strength_depth.png)
 
 > The tool itself is in the core package; the menu **`Tools > Smooth Normal Generator`** is available right after the package is installed. Importing a Sample only gets you the outline shader — it has nothing to do with whether the tool menu appears.
 
@@ -355,9 +365,9 @@ Besides the direction, every vertex can store an **outline strength** from `0` t
 | --- | --- | --- | --- |
 | **With Normal** | Tangent storage: `tangent.w`; UV storage: the `z` of the same channel | The direction is stored in the tangent or a UV | UV storage takes 4 more bytes per vertex; not available when the direction is in vertex color |
 | **Vertex Color** | Any one of `R / G / B / A` | The most common choice; can also be painted in a DCC tool and imported with the FBX | One 8-bit vertex color channel |
-| **Width mask texture** | The R channel of a grayscale texture, sampled with `TEXCOORD0` | You want to paint in an image editor, or already have a mask texture | One texture sample in the vertex stage; places with overlapping texture UV can only hold one value |
+| **Width mask texture** | The R channel of a grayscale texture, sampled with `TEXCOORD0` | The mesh has no free channel, or you want to paint in an image editor | One texture sample in the vertex stage; places with overlapping texture UV can only hold one value |
 
-Paint the first two with the brush in [Normal Editing](#normal-editing). You can also [export the result as a mask texture](#converting-to-and-from-a-mask-texture). The width is read **per vertex**, so detail depends on vertex density — a texture does not make it finer.
+All three can be painted with the brush in [Normal Editing](#normal-editing); textures can be [painted directly on the model](#painting-on-a-mask-texture) too. The width is read **per vertex**, so detail depends on vertex density — a texture does not make it finer.
 
 ### Material settings
 
@@ -461,9 +471,23 @@ Choose an [Outline Strength Channel](#left-panel--outline-strength-channel) in t
 | Brush size | `[` / `]`, or the slider in the panel |
 | Fill | Set the selected points (select them in Direction) or the whole mesh to the target value |
 
+### Painting on a mask texture
+
+If the mesh has no free channel, or you already use a width mask texture, switch **Paint to** at the top of the Strength panel to **Mask texture**:
+
+1. Assign a texture, or click **`New texture`**.
+2. Paint as usual.
+3. Click **`Apply`** to write what you painted straight into that texture.
+
+- Only the painted part of the R channel changes. Other pixels and the G / B / A channels stay as they are, so the mask can share a texture with other masks.
+- Strength stored on the mesh is not modified, and no strength channel is needed. On the material, set **Outline Strength Source** to `Width Mask` and assign the same texture.
+- You can undo as usual before applying. Apply writes the file right away, and Revert cannot undo it.
+- The mesh needs texture UV (`TEXCOORD0`), and only 8-bit PNG files are supported.
+- When both sides share the same texture UV, turn on [Symmetry](#symmetry-and-falloff) before painting; otherwise the other side changes too. The texture is read back after applying, and you are told if it differs.
+
 ### Converting to and from a mask texture
 
-At the bottom of the Strength panel you can:
+With **Paint to** set to **Mesh**, the bottom of the Strength panel lets you:
 
 - **Export mask**: save the painted strength as a grayscale texture laid out by the texture UV (`TEXCOORD0`). To use it, set **Outline Strength Source** on the material to `Width Mask` and assign the texture.
 - **Import**: replace the current strength with the contents of a texture. You can keep painting afterwards.
@@ -506,7 +530,7 @@ After a model update, edits are matched like this:
 
 When the surface is deformed, the edited directions turn together with it.
 
-> Edit files tell meshes apart by name, so they cannot be used when a model contains meshes with the same name.
+> When a model contains meshes with the same name, they are told apart by their path in the model hierarchy. If you move one of them in the hierarchy, its edits no longer match and the Console tells you. Such edit files need version `1.11.0` or later.
 
 ### Applying edits from another mesh
 
@@ -633,7 +657,7 @@ The "Data Channel Overview" on the right shows each channel's status:
 | `Duplicate to standalone Mesh…` | Copies **all checked** meshes into writable `.asset`s (a name dialog when one is checked; a folder picker + batch when several are), auto-reassigning onto scene objects. |
 | `↺ Revert this change` | Roll back to the state before this generate / clear. |
 
-> **This tool does not rely on Unity's Undo.** `Undo.RecordObject` does not reliably track mesh vertex data, and is entirely ineffective for immutable imported sub-assets. "Revert this change" is the tool's own session snapshot — treat it as authoritative; the snapshot is invalidated when you close the window or switch targets.
+> **This tool does not rely on Unity's Undo.** `Undo.RecordObject` does not reliably track mesh vertex data, and is entirely ineffective for immutable imported sub-assets. "Revert this change" is the tool's own session snapshot — treat it as authoritative. It survives script recompiles, and is discarded when you switch targets or restart Unity.
 >
 > The [Normal Editing](#normal-editing) stage is the exception: it undoes its own editing data, so `Ctrl+Z` is safe to use there.
 

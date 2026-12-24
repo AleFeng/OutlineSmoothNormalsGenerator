@@ -13,6 +13,7 @@ namespace OutlineSmoothNormalsGenerator
         private readonly OutlineNormalEditStage _stage;
         private float _radius;
         private Vector2? _mouse;   // 光圈位置；鼠标离开窗口后为空
+        private Vector2 _strokeEnd;   // 这一笔已经画到哪里
         private bool _strokeRecorded;
 
         // 两种数据各记各的目标值，切换模式时不必反复调。默认值都是「让描边消失」的那一端。
@@ -62,13 +63,14 @@ namespace OutlineSmoothNormalsGenerator
                     if (e.button != 0 || e.alt || Tools.viewToolActive || HandleUtility.nearestControl != id) break;
                     GUIUtility.hotControl = id;
                     _strokeRecorded = false;
-                    Dab(e);
+                    _strokeEnd      = e.mousePosition;
+                    Stroke(e);
                     e.Use();
                     break;
 
                 case EventType.MouseDrag:
                     if (GUIUtility.hotControl != id) break;
-                    Dab(e);
+                    Stroke(e);
                     e.Use();
                     break;
 
@@ -90,10 +92,28 @@ namespace OutlineSmoothNormalsGenerator
             }
         }
 
-        // shortcut: 每个鼠标事件落一笔、笔触之间不补间，甩得很快时会出现间隔；有人反馈再按间距补点。
-        private void Dab(Event e)
+        /// <summary>从上次画到的地方画到鼠标处。甩得快时两次事件离得很远，中间按间距补上，否则会断开。</summary>
+        private void Stroke(Event e)
         {
-            if (!_stage.Raycast(e.mousePosition, out var hit)) return;
+            Vector2 from = _strokeEnd, to = _strokeEnd = e.mousePosition;
+            int  steps   = Mathf.Max(1, Mathf.CeilToInt((to - from).magnitude / Spacing(from, to)));
+            bool painted = false;
+            for (int i = 1; i <= steps; i++) painted |= Dab(Vector2.Lerp(from, to, i / (float)steps), e.shift);
+            if (painted) _stage.DataChanged();   // 整段只重新编码一次网格
+        }
+
+        /// <summary>补点间距（像素）：笔刷在屏幕上半径的四分之一。</summary>
+        private float Spacing(Vector2 from, Vector2 to)
+        {
+            // 两头都没碰到模型时（从旁边一扫而过），按模型中心的远近估算。
+            var center = _stage.Raycast(to, out var hit) || _stage.Raycast(from, out hit) ? hit.point : _stage.Bounds.center;
+            var edge   = center + Camera.current.transform.right * _radius;
+            return Mathf.Max(2f, (HandleUtility.WorldToGUIPoint(edge) - HandleUtility.WorldToGUIPoint(center)).magnitude * 0.25f);
+        }
+
+        private bool Dab(Vector2 mouse, bool smooth)
+        {
+            if (!_stage.Raycast(mouse, out var hit)) return false;
 
             // 一次按下到松开算一步；碰到模型才记，点空白处不留空撤销。
             if (!_strokeRecorded) _stage.RecordUndo(LocNormalEdit.UndoPaint);
@@ -104,11 +124,11 @@ namespace OutlineSmoothNormalsGenerator
             if (!_stage.View.XRay) MaskBackFacing(weights);
             weights = _stage.Tool.Mirror?.Union(weights) ?? weights;
 
-            if (e.shift)
+            if (smooth)
                 OutlineNormalOps.SmoothValues(values, weights, _stage.Neighbors, Amount);
             else
                 OutlineNormalOps.PaintValues(values, weights, EditorGUI.actionKey ? Neutral : Target, Amount);
-            _stage.DataChanged();
+            return true;
         }
 
         /// <summary>
