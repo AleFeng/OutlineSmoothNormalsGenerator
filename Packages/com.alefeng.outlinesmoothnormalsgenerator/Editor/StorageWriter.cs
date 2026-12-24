@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 using NormalSpace = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.NormalSpace;
+using StorageMode = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StorageMode;
+using StrengthChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StrengthChannel;
 
 namespace OutlineSmoothNormalsGenerator
 {
@@ -15,9 +17,30 @@ namespace OutlineSmoothNormalsGenerator
     /// 「生成」不会累积误差、也不会损坏数据。切线空间转换读的是 mesh.normals /
     /// mesh.tangents，都不是本类写入的目标（切线存储模式恒为对象空间、不做转换），
     /// 幂等性因此不受影响。
+    ///
+    /// 描边强弱（[0,1] 标量）是独立于方向的另一份数据：重写方向时一律保留已有的强弱，
+    /// 改强弱时不动方向。
     /// </summary>
     public static class StorageWriter
     {
+        /// <summary>按存储方式分派写入。工具窗口与导入自动烘焙共用这一处。</summary>
+        public static void Write(Mesh mesh, Vector3[] smoothNormals, StorageMode mode,
+            OutlineSmoothNormalsGeneratorWindow.VertexColorChannel vcChannel, int uvChannel, NormalSpace space)
+        {
+            switch (mode)
+            {
+                case StorageMode.VertexColor:
+                    WriteToVertexColor(mesh, smoothNormals, vcChannel, space);
+                    break;
+                case StorageMode.TangentSpace:
+                    WriteToTangent(mesh, smoothNormals);
+                    break;
+                case StorageMode.UV:
+                    WriteToUV(mesh, smoothNormals, uvChannel, space);
+                    break;
+            }
+        }
+
         // ═══════════════════════════════════════════════════════════════
         //  存储空间转换
         // ═══════════════════════════════════════════════════════════════
@@ -108,7 +131,7 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         // ═══════════════════════════════════════════════════════════════
-        //  切线（tangent.xyz 直接存对象空间平滑法线，w 恒为 1）
+        //  切线（tangent.xyz 直接存对象空间平滑法线，w 存描边强弱、默认 1）
         // ═══════════════════════════════════════════════════════════════
         // 注意：本模式会覆盖网格原始切线，法线贴图将失效 —— 这是该模式固有
         // 的代价，UI 已就此告警。但它换来的是「三个完整 float 分量」：无需
@@ -128,12 +151,13 @@ namespace OutlineSmoothNormalsGenerator
         public static void WriteToTangent(Mesh mesh, Vector3[] smoothNormals)
         {
             int vCount = mesh.vertexCount;
+            var strength = ReadTangentStrength(mesh);   // 真实切线的 w 是 ±1，读出来就是满宽；来历不明的 w 由调用方先问用户
             var tangents = new Vector4[vCount];
 
             for (int i = 0; i < vCount; i++)
             {
                 var n = smoothNormals[i].normalized;
-                tangents[i] = new Vector4(n.x, n.y, n.z, 1f);
+                tangents[i] = new Vector4(n.x, n.y, n.z, strength[i]);
             }
 
             mesh.tangents = tangents;
@@ -161,11 +185,223 @@ namespace OutlineSmoothNormalsGenerator
             int vCount = mesh.vertexCount;
             smoothNormals = ResolveSpace(mesh, smoothNormals, space);
 
+            var strength = ReadUvStrength(mesh, channel);   // 必须在覆盖该通道之前读
             var uvData = new List<Vector2>(vCount);
             for (int i = 0; i < vCount; i++)
                 uvData.Add(OutlineSmoothNormalsCodec.OctEncode(smoothNormals[i]));
 
-            mesh.SetUVs(channel, uvData);
+            SetOctUv(mesh, channel, uvData, strength);
         }
+
+        // ═══════════════════════════════════════════════════════════════
+        //  描边强弱：[0,1]，1 = 材质设定的宽度，0 = 无描边
+        // ═══════════════════════════════════════════════════════════════
+        // 存放位置与 Shader 的 OSN_GetOutlineStrength 一一对应：
+        //   切线存储    tangent.w
+        //   UV 存储     同一通道的 z，存的是【1 - 强弱】。没画过的数据只有两分量，
+        //               GPU 补 0 后恰好解出满宽
+        //   顶点色      R / G / B / A 任一单通道
+        // 方向存顶点色、又选「随法线」时没有地方可放，读出恒为 1，写入被忽略。
+
+        /// <summary>
+        /// 顶点色存储在原本没有顶点色的网格上会把未选通道填成 128。整个通道恒为 128
+        /// 因此视为「从没画过」，按满宽处理 —— 否则刚选上强弱通道，描边就无故细一半。
+        /// </summary>
+        private const byte UnpaintedByte = 128;
+
+        /// <summary>读出每个顶点的描边强弱。没有画过的一律为 1。</summary>
+        public static float[] ReadStrength(Mesh mesh, StorageMode mode, int uvChannel, StrengthChannel source)
+        {
+            if (source != StrengthChannel.WithNormal)
+            {
+                var colors = mesh.colors32;
+                if (colors.Length == 0 || IsStrengthUnpainted(mesh, source)) return FullStrength(mesh.vertexCount);
+
+                var result = new float[colors.Length];
+                for (int i = 0; i < colors.Length; i++)
+                    result[i] = OutlineSmoothNormalsCodec.UnpackUNorm(colors[i][VcIndex(source)]);
+                return result;
+            }
+
+            switch (mode)
+            {
+                case StorageMode.TangentSpace: return ReadTangentStrength(mesh);
+                case StorageMode.UV:           return ReadUvStrength(mesh, uvChannel) ?? FullStrength(mesh.vertexCount);
+                default:                       return FullStrength(mesh.vertexCount);
+            }
+        }
+
+        /// <summary>
+        /// 写入每个顶点的描边强弱，不改动方向。随法线存储时，该网格必须已经写过方向。
+        /// </summary>
+        public static void WriteStrength(Mesh mesh, float[] strength, StorageMode mode, int uvChannel,
+                                         StrengthChannel source)
+        {
+            int vCount = mesh.vertexCount;
+
+            if (source != StrengthChannel.WithNormal)
+            {
+                var colors = mesh.colors32;
+                if (colors == null || colors.Length != vCount)
+                {
+                    // 白色与「没有顶点色」在 Shader 里读到的值一致，不影响其他效果。
+                    colors = new Color32[vCount];
+                    for (int i = 0; i < vCount; i++) colors[i] = new Color32(255, 255, 255, 255);
+                }
+
+                int  ch         = VcIndex(source);
+                bool allUnpaint = vCount > 0;
+                for (int i = 0; i < vCount; i++)
+                {
+                    byte b = OutlineSmoothNormalsCodec.PackUNorm(strength[i]);
+                    colors[i][ch] = b;
+                    allUnpaint &= b == UnpaintedByte;
+                }
+                // 整个网格恰好都是半宽时，错开一档，免得读回来被当成「从没画过」。
+                if (allUnpaint)
+                    for (int i = 0; i < vCount; i++) colors[i][ch] = UnpaintedByte - 1;
+
+                mesh.colors32 = colors;
+                return;
+            }
+
+            if (mode == StorageMode.TangentSpace)
+            {
+                var tangents = mesh.tangents;
+                if (tangents == null || tangents.Length != vCount) return;
+                for (int i = 0; i < vCount; i++) tangents[i].w = Mathf.Clamp01(strength[i]);
+                mesh.tangents = tangents;
+            }
+            else if (mode == StorageMode.UV)
+            {
+                if (!HasOctUv(mesh, uvChannel)) return;
+                var oct = new List<Vector2>();
+                mesh.GetUVs(uvChannel, oct);
+                SetOctUv(mesh, uvChannel, oct, strength);
+            }
+        }
+
+        public static float[] FullStrength(int count)
+        {
+            var result = new float[count];
+            for (int i = 0; i < count; i++) result[i] = 1f;
+            return result;
+        }
+
+        /// <summary>
+        /// 某个顶点色通道若全网格取值相同，返回该值；有变化返回 -1。没有顶点色时返回
+        /// 255：GPU 对缺失的顶点色读到白色，也就是满宽。
+        /// </summary>
+        private static int StrengthChannelConstant(Mesh mesh, StrengthChannel source)
+        {
+            var colors = mesh.colors32;
+            if (colors == null || colors.Length == 0) return 255;
+            int ch = VcIndex(source);
+            for (int i = 1; i < colors.Length; i++)
+                if (colors[i][ch] != colors[0][ch]) return -1;
+            return colors[0][ch];
+        }
+
+        public static bool IsStrengthUnpainted(Mesh mesh, StrengthChannel source)
+            => StrengthChannelConstant(mesh, source) == UnpaintedByte;
+
+        /// <summary>
+        /// 强弱的存放位置里是否已有会让描边变细的数据。可能是画好的强弱，也可能是别的工具
+        /// 写的 AO / 遮罩 / w 为 0 的切线等，数据上分辨不出，只能问用户。
+        /// </summary>
+        public static bool HasStrengthData(Mesh mesh, StorageMode mode, int uvChannel, StrengthChannel source)
+        {
+            foreach (float s in ReadStrength(mesh, mode, uvChannel, source))
+                if (s < 1f) return true;
+            return false;
+        }
+
+        /// <summary>该 TEXCOORD 通道能否按八面体方向解码（两分量，或带强弱的三分量）。</summary>
+        public static bool HasOctUv(Mesh mesh, int channel)
+        {
+            int dim = UvDimension(mesh, channel);
+            if (dim != 3) return dim == 2;
+            InspectThreeComponentUv(mesh, channel, out _, out bool withStrength);
+            return withStrength;
+        }
+
+        /// <summary>
+        /// 区分两种三分量数据：1.6.x 及更早的单位方向（无法解码），与带强弱的八面体。
+        ///
+        /// 八面体的 xy 与 1 - 强弱 都落在 [0,1]，而单位方向必有负分量 —— 除非整个网格朝向
+        /// 同一卦限（如单张平面），那种情况与八面体数值上可能完全相同，按八面体处理：误报
+        /// 只是少一句「可能是旧版」的提示，反过来则会把画好的强弱当旧数据丢掉。
+        /// 与旧判据一样，这只是强信号而非判定。
+        /// </summary>
+        public static void InspectThreeComponentUv(Mesh mesh, int channel, out bool legacy, out bool withStrength)
+        {
+            var data = new List<Vector3>();
+            mesh.GetUVs(channel, data);
+
+            const float eps = 1e-3f;   // 顶点压缩成 fp16 后会略微越界
+            int inRange = 0, unitLike = 0;
+            foreach (var v in data)
+            {
+                if (v.x >= -eps && v.y >= -eps && v.z >= -eps &&
+                    v.x <= 1f + eps && v.y <= 1f + eps && v.z <= 1f + eps) inRange++;
+                if (Mathf.Abs(v.sqrMagnitude - 1f) < 0.05f) unitLike++;
+            }
+
+            withStrength = data.Count > 0 && inRange == data.Count;
+            legacy       = !withStrength && unitLike > data.Count * 0.9f;
+        }
+
+        private static float[] ReadTangentStrength(Mesh mesh)
+        {
+            var result   = FullStrength(mesh.vertexCount);
+            var tangents = mesh.tangents;
+            if (tangents == null || tangents.Length != result.Length) return result;
+
+            for (int i = 0; i < result.Length; i++)
+            {
+                // 零切线（退化三角或未初始化）的 w 没有意义，不能当成「宽度为 0」。
+                var t = tangents[i];
+                if (t.x * t.x + t.y * t.y + t.z * t.z > 1e-8f)
+                    result[i] = Mathf.Clamp01(Mathf.Abs(t.w));   // 取绝对值，与 Shader 一致
+            }
+            return result;
+        }
+
+        /// <summary>读 UV 通道里的强弱；该通道没带强弱时返回 null。</summary>
+        private static float[] ReadUvStrength(Mesh mesh, int channel)
+        {
+            if (UvDimension(mesh, channel) != 3 || !HasOctUv(mesh, channel)) return null;
+            var data = new List<Vector3>();
+            mesh.GetUVs(channel, data);
+            var result = new float[data.Count];
+            for (int i = 0; i < result.Length; i++) result[i] = Mathf.Clamp01(1f - data[i].z);
+            return result;
+        }
+
+        /// <summary>写八面体坐标；全为满宽时只写两分量，不为没用到的强弱多占顶点内存。</summary>
+        private static void SetOctUv(Mesh mesh, int channel, List<Vector2> oct, float[] strength)
+        {
+            bool needed = false;
+            if (strength != null)
+                foreach (float s in strength)
+                    if (s < 1f) { needed = true; break; }
+
+            if (!needed)
+            {
+                mesh.SetUVs(channel, oct);
+                return;
+            }
+
+            var data = new List<Vector3>(oct.Count);
+            for (int i = 0; i < oct.Count; i++)
+                data.Add(new Vector3(oct[i].x, oct[i].y, 1f - Mathf.Clamp01(strength[i])));
+            mesh.SetUVs(channel, data);
+        }
+
+        private static int UvDimension(Mesh mesh, int channel)
+            => mesh.GetVertexAttributeDimension(UnityEngine.Rendering.VertexAttribute.TexCoord0 + channel);
+
+        /// <summary>强弱通道 → Color32 的分量下标（R = 0 … A = 3）。</summary>
+        private static int VcIndex(StrengthChannel source) => (int)source - (int)StrengthChannel.R;
     }
 }

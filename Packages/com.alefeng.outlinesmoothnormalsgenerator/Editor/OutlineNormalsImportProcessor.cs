@@ -94,7 +94,15 @@ namespace OutlineSmoothNormalsGenerator
                 if (CustomStorageWriter != null)
                     CustomStorageWriter(mesh, smoothNormals);
                 else
-                    WriteByMode(mesh, smoothNormals, settings);
+                {
+                    StorageWriter.Write(mesh, smoothNormals, settings.StorageMode, settings.VcChannel,
+                                        settings.UvChannel, settings.EffectiveNormalSpace);
+
+                    // 导入时没法询问用户，而模型自带的切线 w / UV 第三分量不会是描边强弱，一律按
+                    // 满宽写。顶点色里的强弱（DCC 里画好的）不在此列，原样保留。
+                    StorageWriter.WriteStrength(mesh, StorageWriter.FullStrength(mesh.vertexCount), settings.StorageMode,
+                        settings.UvChannel, OutlineSmoothNormalsGeneratorWindow.StrengthChannel.WithNormal);
+                }
 
                 baked++;
 
@@ -159,7 +167,7 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         // ═══════════════════════════════════════════════════════════════
-        //  网格收集 / 写入
+        //  网格收集
         // ═══════════════════════════════════════════════════════════════
         private static List<Mesh> CollectMeshes(GameObject root)
         {
@@ -177,22 +185,6 @@ namespace OutlineSmoothNormalsGenerator
         private static void AddMesh(Mesh mesh, HashSet<Mesh> seen, List<Mesh> list)
         {
             if (mesh != null && seen.Add(mesh)) list.Add(mesh);
-        }
-
-        private static void WriteByMode(Mesh mesh, Vector3[] smoothNormals, OutlineNormalsSettings s)
-        {
-            switch (s.StorageMode)
-            {
-                case StorageMode.VertexColor:
-                    StorageWriter.WriteToVertexColor(mesh, smoothNormals, s.VcChannel, s.EffectiveNormalSpace);
-                    break;
-                case StorageMode.TangentSpace:
-                    StorageWriter.WriteToTangent(mesh, smoothNormals);
-                    break;
-                case StorageMode.UV:
-                    StorageWriter.WriteToUV(mesh, smoothNormals, s.UvChannel, s.EffectiveNormalSpace);
-                    break;
-            }
         }
 
         // 存储空间一并写进汇总日志：它决定材质该怎么解，排查描边偏斜时是第一条要确认的信息。

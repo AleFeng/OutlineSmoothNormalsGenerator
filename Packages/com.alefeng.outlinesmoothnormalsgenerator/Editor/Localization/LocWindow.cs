@@ -376,7 +376,7 @@ namespace OutlineSmoothNormalsGenerator
             "· 接線も UV も触らないので、ノーマルマップはそのまま使えます。");
 
         public static string TooltipTangentChannel => OutlineLocale.Pick(
-            "把方向直接存进 tangent.xyz（w 恒为 1），不做任何压缩。\n\n" +
+            "把方向直接存进 tangent.xyz（w 存描边强弱，默认 1），不做任何压缩。\n\n" +
             "· 精度最高：三个完整 float，无编码误差。\n" +
             "· ⚠ 会覆盖网格的原始切线，采样法线贴图的 Shader（URP/Lit、Standard 等）" +
             "会因此拿到错误的 TBN，表现为法线贴图失效。仅在该网格不用法线贴图时选用。\n" +
@@ -384,8 +384,8 @@ namespace OutlineSmoothNormalsGenerator
             "存进去的方向天然跟随骨骼动画。\n" +
             "· 若只是想避开顶点色，优先考虑 TEXCOORD 通道。",
 
-            "Store the direction straight into tangent.xyz (w is always 1), with no " +
-            "compression at all.\n\n" +
+            "Store the direction straight into tangent.xyz (w holds the outline strength, 1 by " +
+            "default), with no compression at all.\n\n" +
             "· Highest precision: three full floats, no encoding error.\n" +
             "· ⚠ Overwrites the mesh's original tangent, so shaders that sample normal maps " +
             "(URP/Lit, Standard, …) get a wrong TBN and the normal map breaks. Only pick this " +
@@ -394,7 +394,7 @@ namespace OutlineSmoothNormalsGenerator
             "as a direction, so what you store follows the skeleton automatically.\n" +
             "· If you only want to keep vertex color free, prefer a TEXCOORD channel.",
 
-            "方向をそのまま tangent.xyz に格納します（w は常に 1）。圧縮は一切行いません。\n\n" +
+            "方向をそのまま tangent.xyz に格納します（w はアウトラインの強弱、既定は 1）。圧縮は一切行いません。\n\n" +
             "· 精度は最高：完全な float 3 つで、エンコード誤差がありません。\n" +
             "· ⚠ メッシュの元の接線を上書きするため、ノーマルマップをサンプリングする" +
             "シェーダー（URP/Lit、Standard など）が誤った TBN を受け取り、ノーマルマップが" +
@@ -528,6 +528,103 @@ namespace OutlineSmoothNormalsGenerator
             "スキニングするため、格納した方向は自然にボーンアニメーションへ追従します。");
 
         // ═══════════════════════════════════════════════════════════════
+        //  左栏 · 描边强弱通道
+        // ═══════════════════════════════════════════════════════════════
+        // 「描边强弱 / Outline Strength / アウトラインの強弱」与 LocShaderGUI.HeaderStrength
+        // 是同一个词，改一处要改两处。
+        public static string LabelStrengthChannel => OutlineLocale.Pick(
+            "描边强弱通道", "Outline Strength Channel", "アウトライン強弱のチャンネル");
+
+        public static string LabelStrengthChannelTooltip => OutlineLocale.Pick(
+            "每个顶点的描边强弱存在哪里：1 = 材质设定的宽度，0 = 无描边。\n" +
+            "重新生成平滑法线时，已有的强弱会保留。",
+
+            "Where the per-vertex outline strength is stored: 1 = the width set on the " +
+            "material, 0 = no outline.\n" +
+            "Existing strength is kept when you regenerate the smooth normals.",
+
+            "頂点ごとのアウトラインの強弱をどこに保存するか：1 = マテリアルで設定した幅、" +
+            "0 = アウトラインなし。\n" +
+            "スムース法線を生成し直しても、既存の強弱は保持されます。");
+
+        public static string StrengthOff => OutlineLocale.Pick("不使用", "Off", "使わない");
+
+        public static string StrengthWithNormal => OutlineLocale.Pick(
+            "随法线", "With Normal", "法線と一緒");
+
+        public static string StrengthOffHelp => OutlineLocale.Pick(
+            "描边恒为材质设定的宽度。要控制局部粗细，请选一个空闲的顶点色通道。",
+            "The outline always uses the width set on the material. To vary it, pick a free " +
+            "vertex color channel.",
+            "アウトラインは常にマテリアルで設定した幅になります。部分的に太さを変えるには、" +
+            "空いている頂点カラーチャンネルを選んでください。");
+
+        public static string StrengthTangentHelp => OutlineLocale.Pick(
+            "强弱存进 tangent.w。材质的 Outline Strength Source 请选 With Normal。",
+            "Strength is stored in tangent.w. Set Outline Strength Source on the material to " +
+            "With Normal.",
+            "強弱は tangent.w に保存します。マテリアルの Outline Strength Source は " +
+            "With Normal にしてください。");
+
+        public static string StrengthUvHelp(int channel) => OutlineLocale.Fmt(
+            "强弱存进 TEXCOORD{0} 的 z，画过之后每顶点多占 4 字节。" +
+            "材质的 Outline Strength Source 请选 With Normal。",
+            "Strength is stored in the z of TEXCOORD{0}; once painted it takes 4 more bytes " +
+            "per vertex. Set Outline Strength Source on the material to With Normal.",
+            "強弱は TEXCOORD{0} の z に保存します。塗ると頂点あたり 4 バイト増えます。" +
+            "マテリアルの Outline Strength Source は With Normal にしてください。", channel);
+
+        public static string StrengthVertexColorHelp(string channel) => OutlineLocale.Fmt(
+            "强弱存进顶点色 {0} 通道。材质的 Outline Strength Source 请选 Vertex Color {0}。",
+            "Strength is stored in the vertex color {0} channel. Set Outline Strength Source " +
+            "on the material to Vertex Color {0}.",
+            "強弱は頂点カラーの {0} チャンネルに保存します。マテリアルの Outline Strength " +
+            "Source は Vertex Color {0} にしてください。", channel);
+
+        public static string StrengthUnpaintedHelp => OutlineLocale.Pick(
+            "该通道还没有强弱数据，现在直接使用描边会变细。点「生成」后会设为满宽。",
+            "This channel holds no strength data yet, so using it now makes the outline " +
+            "thinner. Generating sets it to full width.",
+            "このチャンネルにはまだ強弱データがないため、このまま使うとアウトラインが細く" +
+            "なります。生成すると最大幅に設定されます。");
+
+        public static string StrengthCompressedHelp => OutlineLocale.Pick(
+            "该网格开启了 Mesh Compression，存进 tangent.w 的强弱在保存后会丢失（变回满宽）。" +
+            "请改用顶点色通道，或关闭该网格的压缩。",
+            "This mesh has Mesh Compression enabled, so strength stored in tangent.w is lost on " +
+            "save (it returns to full width). Use a vertex color channel instead, or turn " +
+            "compression off for this mesh.",
+            "このメッシュは Mesh Compression が有効なため、tangent.w に保存した強弱は保存後に" +
+            "失われます（最大幅に戻ります）。頂点カラーチャンネルを使うか、このメッシュの圧縮を" +
+            "オフにしてください。");
+
+        public static string DialogStrengthDataTitle => OutlineLocale.Pick(
+            "强弱通道已有数据", "The strength channel already has data", "強弱チャンネルに既存データがあります");
+
+        public static string DialogStrengthDataBody(string location, string meshes) => OutlineLocale.Fmt(
+            "以下网格的描边强弱存放位置（{0}）已有数据：\n{1}\n\n" +
+            "如果它就是之前画好的描边强弱，请选「沿用」。\n" +
+            "如果是别的用途（AO、遮罩等），沿用会让描边粗细错乱，重置则会覆盖原数据；" +
+            "原数据还有用的话，请取消并换一个空闲通道。",
+
+            "These meshes already have data where the outline strength is stored ({0}):\n{1}\n\n" +
+            "If it is outline strength you painted earlier, choose Keep.\n" +
+            "If it is used for something else (AO, masks, …), keeping it makes the outline " +
+            "width wrong and resetting overwrites the data. If you still need that data, cancel " +
+            "and pick a free channel.",
+
+            "次のメッシュのアウトライン強弱の保存先（{0}）には既にデータがあります：\n{1}\n\n" +
+            "以前に塗ったアウトラインの強弱であれば「そのまま使う」を選んでください。\n" +
+            "別の用途（AO、マスクなど）の場合、そのまま使うとアウトラインの太さが乱れ、" +
+            "リセットすると元のデータが上書きされます。元のデータが必要な場合は、キャンセルして" +
+            "空いているチャンネルを選んでください。", location, meshes);
+
+        public static string BtnStrengthKeep => OutlineLocale.Pick("沿用", "Keep", "そのまま使う");
+
+        public static string BtnStrengthReset => OutlineLocale.Pick(
+            "重置为满宽", "Reset to full width", "最大幅にリセット");
+
+        // ═══════════════════════════════════════════════════════════════
         //  存储方式 · 顶点色
         // ═══════════════════════════════════════════════════════════════
         public static string LabelVcChannelPair => OutlineLocale.Pick(
@@ -579,6 +676,9 @@ namespace OutlineSmoothNormalsGenerator
             "Has data (not the current write target)",
             "データあり（現在の書き込み先ではありません）");
 
+        public static string VcHoldsStrength => OutlineLocale.Pick(
+            "用作描边强弱通道", "Used as the outline strength channel", "アウトラインの強弱用チャンネル");
+
         public static string VcNoData => OutlineLocale.Pick("无数据", "No data", "データなし");
 
         // 原文是「选定通道对的 XY 分量将被写入，Z 分量通过重建得到」—— 那描述的是
@@ -605,7 +705,7 @@ namespace OutlineSmoothNormalsGenerator
         //  存储方式 · 切线通道
         // ═══════════════════════════════════════════════════════════════
         public static string TangentWDesc => OutlineLocale.Pick(
-            "恒为 1，不参与解码", "Always 1, not used when decoding", "常に 1。デコードには使いません");
+            "描边强弱，默认 1", "Outline strength, 1 by default", "アウトラインの強弱（既定は 1）");
 
         public static string TangentModeHelp => OutlineLocale.Pick(
             "本模式会【覆盖网格的原始切线】，采样法线贴图的 Shader（URP/Lit、Standard 等）" +
@@ -937,6 +1037,10 @@ namespace OutlineSmoothNormalsGenerator
             "TEXCOORD{0}（八面体 2×float）",
             "TEXCOORD{0} (octahedral 2×float)",
             "TEXCOORD{0}（八面体 2×float）", channel);
+
+        /// <summary>接在存储描述后面，写明强弱存在哪里。</summary>
+        public static string LogStrengthSuffix(string location) => OutlineLocale.Fmt(
+            " + 描边强弱 {0}", " + outline strength {0}", " + アウトラインの強弱 {0}", location);
 
         public static string LogGenerated(string storage, string space, string mesh,
                                           int verts, string tolerance) => OutlineLocale.Fmt(

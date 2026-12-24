@@ -74,12 +74,21 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   ├── OutlineNormalsImportProcessor.cs             ← 导入时自动烘焙（AssetPostprocessor + 扩展钩子）
 │   ├── OutlineNormalsSettings.cs                    ← 自动烘焙配置（持久化到 ProjectSettings/）
 │   ├── OutlineMeshValidator.cs                      ← 网格数据健康检查
+│   ├── NormalEdit/                                  ← 法线编辑（Scene 视图编辑舞台）
+│   │   ├── OutlineNormalEditStage.cs                ← 编辑舞台：进入 / 应用 / 取消
+│   │   ├── OutlineNormalEditData.cs                 ← 可撤销的编辑状态
+│   │   ├── OutlineNormalEditTool.cs                 ← 选择、旋转手柄、快捷键
+│   │   ├── OutlineStrengthBrush.cs                  ← 描边强弱画刷
+│   │   ├── OutlineNormalOps.cs                      ← 方向与强弱的运算
+│   │   ├── OutlineNormalEditView.cs                 ← 线段与点的显示
+│   │   └── OutlineNormalEditOverlay.cs              ← Scene 视图里的编辑面板
 │   ├── OutlineShaderGUI.cs                          ← 描边材质自定义 Inspector
 │   ├── Localization/                                ← 界面文案（中 / 英 / 日）
 │   │   ├── OutlineLocale.cs                         ← 语言切换核心（EditorPrefs + 切换控件）
 │   │   ├── LocWindow.cs                             ← 工具窗口文案
 │   │   ├── LocValidator.cs                          ← 网格健康检查文案
 │   │   ├── LocShaderGUI.cs                          ← 材质面板文案
+│   │   ├── LocNormalEdit.cs                         ← 法线编辑文案
 │   │   └── LocLog.cs                                ← Console 日志文案 + 统一前缀
 │   ├── UI/                                          ← 界面外观（配色 / 样式 / 绘制基元）
 │   │   ├── OutlineEditorStyles.cs                   ← 配色与 GUIStyle 的单一来源
@@ -122,12 +131,16 @@ com.alefeng.outlinesmoothnormalsgenerator/
 
 两者可以共存（名字不同），但一个项目只有一个管线，通常只需导入对应的那个。
 
+![Package Manager 里本包的 Samples 页，点 Import 导入](./Docs~/Images/samples_import.png)
+
 > 工具本体在核心包里，菜单 **`Tools > Smooth Normal Generator`** 在包安装后即可用；
 > 导入 Sample 只是为了拿到描边 Shader，与工具菜单是否出现无关。
 
 ---
 
 ## 快速上手
+
+![快速上手：选择目标 → 生成 → 旋转查看预览](./Docs~/Images/quickstart.gif)
 
 ![「平滑法线生成器」页签：左为控制面板，右上为数据通道状态、右下为实时描边预览](./Docs~/Images/tool_generate.png)
 
@@ -230,9 +243,19 @@ com.alefeng.outlinesmoothnormalsgenerator/
 - 选**切线通道**存储时整块置灰：那时切线本身就是数据，没有基可供重建，也无此必要。
 - ⚠ 材质上的「存储空间」必须与这里**选一致**，否则描边整体偏斜且不会报任何错。
 
+### 左栏 · 描边强弱通道
+决定每个顶点的**描边强弱**存在哪里（原理与选择见[描边强弱](#描边强弱)）。第一个选项随存储方式变化：
+方向存顶点色时是 **不使用**，其他存储方式下是 **随法线**；后面四个是顶点色 `R / G / B / A`。
+
+- 被平滑法线占用的顶点色通道会变灰，不能选。
+- 首次启用某个顶点色通道后，点一次「生成」会把它设为满宽。
+- 重新生成时已有的强弱会**保留**。如果该位置有来历不明的数据，会先询问沿用还是重置。
+
 ### 左栏 · 生成平滑法线
 - **合并容差**滑杆（默认 `0.0001`，原理详见[合并容差](#合并容差)）。
 - **▶ 生成平滑法线** 大按钮：文字实时显示当前存储通道与勾选数量（如「→ 顶点色 ×6」），点击即对所有勾选网格计算并写入 `sharedMesh`。
+- **✎ 在 Scene 视图中编辑法线**：对焦点网格打开[法线编辑](#法线编辑)。
+- 如果勾选的网格里有**手动改过方向**的，生成前会先提醒：可以覆盖、跳过这些网格或取消。
 - 若焦点网格数据有问题，本区顶部会浮现**健康检查**卡片（详见[网格健康检查](#网格健康检查)）；存在 Error 时生成前会二次确认。
 
 ### 左栏底部 · 保存
@@ -261,6 +284,10 @@ com.alefeng.outlinesmoothnormalsgenerator/
 | | **在 Scene 视图中显示** | 把上面两组法线同时画进 Scene 视图，详见下一节。 |
 | **相机控制** | 水平旋转 / 垂直旋转 / 距离 | 精确设定视角（也可直接在视口拖拽 / 滚轮）。 |
 | | 重置视角 | 复位角度并自动兜住所有勾选的网格。 |
+
+![宽度模式对比：屏幕空间的描边不随距离变化，世界空间的描边近大远小](./Docs~/Images/width_mode.gif)
+
+![同时显示平滑法线（绿）与原始法线（蓝）：硬边角上三条原始法线各朝一面，平滑法线只有一条](./Docs~/Images/normals_compare.png)
 
 > 内嵌预览里的叠加线段只画**焦点**网格；而预览渲染会显示**所有勾选**的网格（多选时按各自在层级中的相对位置摆放）。
 
@@ -324,6 +351,8 @@ com.alefeng.outlinesmoothnormalsgenerator/
 于是顶点色 / TEXCOORD 里存的对象空间方向会「顶点跟着骨骼走、外扩方向却停在绑定姿势」，
 关节一弯描边就撕开。
 
+![蒙皮对比：左为对象空间，弯折部分的描边消失；右为切线空间，描边始终完整](./Docs~/Images/skinned_space.gif)
+
 切线空间坐标则是**蒙皮不变量**：设 `S = a·T + b·B + c·N`，蒙皮对该顶点近似施加一个旋转
 `R`，而 `N`、`T` 都被 Unity 一并变换，于是 `a·T' + b·B' + c·N' = R·S` —— 正是蒙皮后应有的
 方向，而 `(a, b, c)` 恒定不变。这与法线贴图能在骨骼动画上正常工作是同一个道理。
@@ -344,6 +373,104 @@ com.alefeng.outlinesmoothnormalsgenerator/
 
 > UV 退化处（三个 UV 共线或重合）切线为零向量或与法线共线，构不成正交基。这类顶点会被
 > [网格健康检查](#网格健康检查)按比例报出，描边在其上退化为沿原始顶点法线外扩。
+
+---
+
+## 描边强弱
+
+除了方向，每个顶点还可以存一个 `0–1` 的**描边强弱**，用来控制局部描边的粗细：
+`1` 是材质设定的宽度，`0` 是完全没有描边。
+
+![在 Scene 视图里把一只耳朵的描边刷到 0，再恢复](./Docs~/Images/edit_strength.gif)
+
+### 存在哪里
+
+| 来源 | 存放位置 | 适用 | 代价 |
+| --- | --- | --- | --- |
+| **随法线** | 切线存储：`tangent.w`；UV 存储：同一通道的 `z` | 方向存在切线或 UV 时 | UV 存储每顶点多 4 字节；方向存顶点色时不可用 |
+| **顶点色** | `R / G / B / A` 任一通道 | 最通用，也可以在 DCC 里画好随 FBX 导入 | 占一个 8-bit 顶点色通道 |
+| **宽度遮罩贴图** | 灰度贴图的 R 通道，按 `TEXCOORD0` 采样 | 已有现成的遮罩贴图 | 顶点阶段多一次贴图采样；工具只读取，不能在工具里画 |
+
+前两种用[法线编辑](#法线编辑)里的画刷绘制。描边只在**顶点**上取宽度，所以精细程度取决于顶点密度，
+换成贴图也不会更细。
+
+### 材质设置
+
+材质的 **Outline Strength Source** 要与工具里选的一致：
+
+| 工具里的「描边强弱通道」 | 材质的 Outline Strength Source |
+| --- | --- |
+| 不使用 / 随法线 | `With Normal` |
+| `R` / `G` / `B` / `A` | `Vertex Color R` / `G` / `B` / `A` |
+| —（使用遮罩贴图） | `Width Mask`，并指定 **Outline Width Mask**（导入设置里关闭 sRGB） |
+
+> 没画过强弱的数据一律是满宽，因此旧数据和旧材质升级后效果不变，不需要重新烘焙。
+
+> ⚠️ 网格开启 **Mesh Compression** 时，存进 `tangent.w` 的强弱保存后会丢失（变回满宽）。
+> 请改用顶点色通道，或关闭该网格的压缩。
+
+---
+
+## 法线编辑
+
+自动计算的结果不满意时，可以在 Scene 视图里直接修改平滑法线的**方向**和**描边强弱**。
+
+![选中立方体的角，旋转法线，描边随之变化](./Docs~/Images/edit_direction.gif)
+
+### 进入与退出
+
+1. 在工具窗口单击要编辑的网格，把它设为**焦点**。
+2. 点「生成」下方的 **`✎ 在 Scene 视图中编辑法线`**。Scene 视图会切换到独立的编辑舞台（类似 Prefab 模式），只显示这个模型。
+3. 编辑完点面板上的 **`应用`** 写回网格；点 **`退出`** 则可以选择放弃。
+4. 回到工具窗口点 **`保存`** 落盘。
+
+- 编辑的是临时副本，点「应用」之前不会改动网格，也不会弄脏场景。
+- 场景对象、模型、预制体、Mesh 资产都能编辑；始终使用绑定姿势。
+- 带镜像或非等比缩放的子物体，会按网格自身的坐标显示，朝向可能与场景里不同，编辑结果不受影响。
+- 当前存储通道里没有可用的平滑法线时，会从自动计算的结果开始，面板上会说明。
+- 舞台里的 `Ctrl+Z` / `Ctrl+Y` 可以正常撤销和重做。
+- 编辑期间不能进入播放模式；修改的脚本会在退出编辑后才重新编译。
+
+### 编辑面板
+
+![编辑面板：左为法线方向，右为描边强弱](./Docs~/Images/edit_panel.png)
+
+### 法线方向
+
+位置重合的顶点始终作为**一个点**一起选、一起改，所以描边不会因为编辑而断开。
+
+| 操作 | 方法 |
+| --- | --- |
+| 选择 | 单击或拖框；`Shift` 加选，`Ctrl` 减选；`Ctrl+A` 全选，`Ctrl+I` 反选，`Esc` 清除，`L` 选相连 |
+| 旋转 | 拖动旋转手柄；按住 `Ctrl` 按角度吸附；手柄朝向遵循工具栏的 Global / Local |
+| 输入方向 | 在面板上直接填 XYZ（对象空间） |
+| 平均 | 选中的点统一成同一个平均方向 |
+| 平滑 | 向相邻点靠拢，可反复点击 |
+| 翻转 / 重置 | 方向取反 / 恢复为自动计算的平滑法线 |
+| 复制 / 粘贴 | `Ctrl+C` / `Ctrl+V` |
+| 目标点 | 勾选后出现可拖动的目标点，让法线**从目标散开**（适合头发、球形部位）或**指向目标** |
+| 聚焦 | `F` 聚焦到选中的点 |
+
+默认只能选中看得见的点，勾选**透视**后可以选到被挡住的点。
+
+### 描边强弱
+
+先在工具窗口选好[描边强弱通道](#左栏--描边强弱通道)再进入编辑，然后切到面板的「描边强弱」。
+模型会显示热力图：蓝 = `0`，红 = `1`。
+
+| 操作 | 方法 |
+| --- | --- |
+| 涂抹 | 左键拖动，向**目标值**靠拢；目标值设为 `0` 就是擦掉描边 |
+| 平滑 | 按住 `Shift` 涂抹 |
+| 恢复满宽 | 按住 `Ctrl` 涂抹 |
+| 笔刷大小 | `[` / `]`，或面板滑杆 |
+| 填充 | 把选中的点（在「法线方向」里选）或整个网格设为目标值 |
+
+### 注意
+
+- **重新生成会覆盖手动修改的方向**，生成前会弹窗提醒；画好的强弱会保留。
+  「手动改过」的标记随网格资产保存在 `.meta` 的标签（`OSN-Edited-*`）里，重启 Unity 后仍会提醒。
+- 模型文件（`.fbx` 等）里的网格是只读的，应用后请先用 **`⧉ 另存为独立 Mesh…`** 才能保存。
 
 ---
 
@@ -459,7 +586,8 @@ static class MyOutlineAutoBake
 右侧「数据通道状态总览」显示各通道状态：
 
 - `● 可能是平滑法线` — 强启发式命中
-- `▲ 可能是旧版格式` — 仅 TEXCOORD：分量数为 3，疑似 `1.6.x` 及更早烘的数据，需重新烘焙
+- `▲ 可能是旧版格式` — 仅 TEXCOORD：分量数为 3 且近似单位长，疑似 `1.6.x` 及更早烘的数据，需重新烘焙
+  （带[描边强弱](#描边强弱)的数据也是 3 分量，但不会被标成旧版）
 - `○ 有数据` — 有数据，但无法判断是不是平滑法线
 - `✕ 空` — 该通道无数据
 
@@ -486,6 +614,7 @@ static class MyOutlineAutoBake
 > **本工具不依赖 Unity 的 Undo。** `Undo.RecordObject` 并不可靠地跟踪网格顶点数据，
 > 对不可变的导入子资产更是完全无效。「还原本次修改」是工具自己的会话快照，
 > 请以它为准 —— 关闭窗口或切换目标后快照即失效。
+> [法线编辑](#法线编辑)舞台内的操作是例外：那里撤销的是独立的编辑数据，`Ctrl+Z` 可以放心使用。
 
 清除操作在各存储模式的面板内（顶点色可按通道对清除；切线可「重算切线」恢复出
 真实切线；TEXCOORD 可逐通道清除）。
@@ -502,7 +631,10 @@ static class MyOutlineAutoBake
    `TEXCOORD0`–`TEXCOORD7`）。顶点色模式还需把 **Vertex Color Channel** 设成与烘焙时相同的通道对。
 3. 把 **Smooth Normal Space** 设成与生成时一致的[存储空间](#存储空间)（默认 `Tangent Space`）。
    ⚠ 这一项选错**不会报错**，只是描边整体偏斜 —— 排查描边异常时请先确认它。
-4. 调整描边颜色与宽度。**宽度模式**可选 **屏幕空间**（等宽，不随距离变化）或 **世界空间**（按世界单位偏移，近大远小）。
+4. 如果画过[描边强弱](#描边强弱)，把 **Outline Strength Source** 设成对应的来源。
+5. 调整描边颜色与宽度。**宽度模式**可选 **屏幕空间**（等宽，不随距离变化）或 **世界空间**（按世界单位偏移，近大远小）。
+
+![材质面板：这几项必须与生成时的设置一致](./Docs~/Images/material_inspector.png)
 
 `VertexNormal` 模式沿原始顶点法线外扩，即「未使用本工具」的对照效果，可用来直观对比。
 
@@ -604,6 +736,31 @@ Pass
 }
 ```
 
+#### 第 3 步（可选）：启用描边强弱
+
+自定义 Shader 默认**不启用**[描边强弱](#描边强弱)，描边恒为满宽。需要时补两处：
+
+在 `include OutlineSmoothNormals.hlsl` **之前**加一行宏。URP 下，凡是用到
+`OSN_OUTLINE_MATERIAL_FIELDS` 的**每个 Pass** 都要加，否则各 Pass 的 CBUFFER 不一致；
+Built-in 只需加在描边 Pass：
+
+```hlsl
+#define OSN_OUTLINE_STRENGTH
+#include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
+```
+
+并在 `Properties` 里再加两个属性：
+
+```shaderlab
+[Enum(With Normal, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4, Width Mask, 5)]
+_OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+[NoScaleOffset]
+_OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
+```
+
+如果你自己写了 frag，请在开头调用 `OSN_ClipZeroStrength(IN.strength)`，否则强弱为 `0` 的单层面片
+从背面看仍会露出描边色。
+
 #### 四个必须注意的点
 
 - **include 顺序不能变。** `OutlineSmoothNormals.hlsl` 要在属性声明**之前**（声明用到了
@@ -663,6 +820,18 @@ o.positionCS    = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth, _Outl
 方向做保护（否则法线正对相机时 `normalize` 产生 NaN，GPU 会直接丢弃整个三角形）。
 最后一个参数是宽度模式：`0` 屏幕空间（等宽）、`1` 世界空间（近大远小）。
 
+需要支持[描边强弱](#描边强弱)时，再取一个系数乘到宽度上（最后一个参数是遮罩贴图的采样值，不用就传 `1`）：
+
+```hlsl
+float strength = OSN_GetOutlineStrength(
+    _OutlineStrengthSrc, _SmoothNormalSrc, v.color, v.tangent,
+    v.uv0.xyz, v.uv1.xyz, v.uv2.xyz, v.uv3.xyz,
+    v.uv4.xyz, v.uv5.xyz, v.uv6.xyz, v.uv7.xyz,
+    1.0);
+
+o.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth * strength, _OutlineWidthMode);
+```
+
 ### 极简写法（存储方式写死在 Shader 里）
 
 生产项目往往全项目统一一种存储方式。这时不必保留材质上的运行时切换，也就不必声明
@@ -683,6 +852,9 @@ smoothNormalOS = OSN_TangentToObject(smoothNormalOS, v.normal, v.tangent); // �
 > 因为你没有调用本库的解码器，升级包**不会**让它立刻出错 —— 但**一旦重新烘焙就会坏**。
 > 改成 `OSN_OctDecode(v.uv1.xy)` 与重新烘焙这两件事必须一起做，
 > 详见[从 1.6.x 及更早升级](#从-16x-及更早升级)。
+
+需要描边强弱时，直接乘上对应的值即可：顶点色取该通道（如 `v.color.r`），切线存储取 `saturate(abs(v.tangent.w))`，
+TEXCOORD 存储取 `saturate(1.0 - v.uv1.z)`。
 
 材质面板上的 `Smooth Normal Source` / `Smooth Normal Space` 此时形同虚设，可以不声明
 这两个属性 —— 但**务必在 Shader 里注释写明你写死的是哪种组合**，否则日后换存储方式时
@@ -727,6 +899,8 @@ float3 smoothNormalOS = OctDecode(v.uv1.xy);    // 或 TEXCOORD1
 - 平滑法线的计算基于**顶点位置合并**，容差默认 `0.0001`（见上文「合并容差」）。
 - 修改 `sharedMesh` 会影响**所有**使用该网格的对象。只想作用于单个对象时，
   请先用「另存为独立 Mesh」复制一份。
+- **重新生成会覆盖手动编辑的法线方向**（生成前会提醒），画好的描边强弱会保留。
+- 网格开启 Mesh Compression 时，存进 `tangent.w` 的描边强弱保存后会丢失，见[描边强弱](#描边强弱)。
 - **切线通道模式会覆盖网格原始切线**，采样法线贴图的 Shader 将得到错误的 TBN。
 - `Editor/Shader/OutlinePreview.shader` 仅供编辑器预览，不要用于生产。若它缺失
   （通常意味着包安装不完整），预览会退化为纯色、没有描边偏移。

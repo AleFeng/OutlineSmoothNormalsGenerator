@@ -31,6 +31,8 @@ The tool itself is pure editor C# and is **render-pipeline agnostic**. The outli
 
 ![Left: plain-normal outline (cracked hard edges). Right: smooth-normal outline (continuous & closed)](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/comp_cube.png)
 
+![Character comparison: smooth normals on the left, original normals in the middle, smooth-normal data visualized on the right](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/comp_char.png)
+
 ## 📜 Table of Contents
 - [Outline Smooth Normals Generator](#outline-smooth-normals-generator)
   - [📜 Table of Contents](#-table-of-contents)
@@ -50,6 +52,7 @@ The tool itself is pure editor C# and is **render-pipeline agnostic**. The outli
   - [📥 Auto-Bake on Import](#-auto-bake-on-import)
   - [🧩 Three Storage Modes](#-three-storage-modes)
   - [🧭 Storage Space](#-storage-space)
+  - [🪄 Editing Normals and Outline Strength](#-editing-normals-and-outline-strength)
   - [🎨 Using the Outline In-Game](#-using-the-outline-in-game)
   - [📖 Full Documentation](#-full-documentation)
   - [📁 Project Structure](#-project-structure)
@@ -66,7 +69,7 @@ Outline Smooth Normals Generator solves this with an editor workflow:
 2. **Bake into the mesh** — write the smooth normal into one of **vertex color / tangent / UV**, without touching the original normals used for lighting.
 3. **Sample & extrude in the shader** — the outline shader reads this smooth normal in the vertex stage and applies a screen-space, uniform-width offset, yielding a smooth, closed outline.
 
-The whole process happens inside the editor, with **live preview, normal-visualization comparison, channel-status checks, Undo, and per-channel clearing**.
+The whole process happens inside the editor, with **live preview, normal-visualization comparison, manual editing of normals and outline strength, channel-status checks, per-channel clearing, and session-snapshot revert**.
 
 ![Main window: parameters on the left, data overview and live preview on the right](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/tool_generate.png)
 
@@ -78,10 +81,12 @@ The whole process happens inside the editor, with **live preview, normal-visuali
 | Two storage spaces | Orthogonal to the channel choice: **object space** (the direction under the bind pose, used straight after decoding) or **tangent space** (coordinates relative to each vertex's own TBN, rebuilt at decode time from the **skinned** normal and tangent — the default). Tangent space keeps outlines intact on `SkinnedMeshRenderer` meshes, and does not consume the tangent, so normal maps keep working. |
 | Auto-bake on import | Models matching the rules — **by filename suffix** (default `_Outline`) and **by folder path**, intersected when both are enabled — get smooth normals baked automatically on (re)import — **non-destructive**, no manual step. Configured in the tool's "Auto-Bake On Import" tab (stored under `ProjectSettings/`), with two extension delegates for custom match rules / custom storage. |
 | Mesh health check | Before generating / baking, scans and reports issues — missing normals, degenerate triangles, NaN, too many coincident vertices at one position, Read/Write disabled — with a confirm-before-generate on errors and auto-skip during auto-bake. |
+| Normal editing | Edit smooth-normal directions by hand in an isolated Scene view stage: rotate, average, smooth, aim at a target, copy / paste, reset, and more, with undo. Coincident vertices always move together, so the outline never cracks. |
+| Outline strength | Control the outline width per vertex by painting it with a brush, **all the way down to 0**. Stored in vertex color, the tangent, or a UV; the shader can also read an existing width mask texture. |
 | Live outline preview | Embedded preview viewport with left-drag orbit / scroll zoom / middle-drag pan; adjust outline width, color, plus model smoothness / metallic / base color and background color in real time. |
 | Normal visualization compare | Overlay both the "smooth normal" and "original normal" line segments at once to directly compare the direction difference at hard edges and validate the result instantly. |
 | Scene-view normal overlay | Draw the same two overlays into the Scene view on the real objects; a `SkinnedMeshRenderer` is evaluated in its **current pose**, so tangent-space data can be verified while an animation plays. Dense meshes are decimated automatically, with the sampling ratio stated on the panel. |
-| Data channel overview | Shows in real time whether each channel is "● has smooth normals / ○ has raw data / ✕ empty", so you don't accidentally overwrite existing vertex-color or UV data. |
+| Data channel overview | Shows in real time whether each channel is "● likely smooth normals / ▲ possibly an old format / ○ has data / ✕ empty", so you don't accidentally overwrite existing vertex-color or UV data. |
 | Mesh info panel | At-a-glance vertex count, triangle count, sub-mesh count, and whether normals / tangents / vertex colors / each UV channel are present. |
 | Data safety | **Blocks fake saves to read-only imported assets**, and offers "Duplicate to standalone Mesh" — one click copies a writable `.asset` and reassigns it onto the object. Plus a session snapshot: "Revert this change". |
 | Merge tolerance | Seam vertices typically differ by ~1e-6 after DCC export / FBX float truncation; the tolerance (default 0.0001) still merges them correctly. |
@@ -92,6 +97,8 @@ The whole process happens inside the editor, with **live preview, normal-visuali
 ### Why Smooth Normals
 - **Plain-normal outline**: at hard edges the per-vertex normal directions disagree, so after extrusion the outline is misaligned and cracked — most visible at corners.
 - **Smooth-normal outline**: vertices at the same position share one extrusion direction, so the outline closes smoothly along the silhouette; meanwhile shading still uses the original normals, so **normal lighting and normal maps are unaffected**.
+
+![A hard corner has three original normals (blue) pointing different ways but only one smooth normal (green)](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/normals_compare.png)
 
 The smooth normal is therefore stored only as extra "extrusion direction" data in a spare channel — a low-cost, non-intrusive solution.
 
@@ -112,7 +119,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 This installs the latest commit on `main`. **To pin a version, append `#<tag>` at the very end of the URL** — it must come after `?path=`:
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.8.1
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.9.0
 ```
 
 See [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases) for available tags.
@@ -164,7 +171,7 @@ Click the **`Save`** button at the bottom-left to write the changes back to the 
 >
 > ⚠️ Modifying `sharedMesh` affects every object referencing that mesh. To affect a single object only, use the same duplicate flow.
 
-<!-- ![](Documents/quickstart.gif) Quick start: select → generate → preview -->
+![Quick start: select → generate → preview](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/quickstart.gif)
 
 ## 📥 Auto-Bake on Import
 Beyond the manual workflow above, the tool can **bake automatically on import**: give the model file a matching suffix (default `_Outline`, e.g. `Hero_Outline.fbx`) and/or put it under a configured folder, and smooth normals are written into the mesh the moment it is (re)imported — no need to open the tool, no need to duplicate a standalone Mesh. **Non-destructive**: stop matching or turn the switch off and reimport to restore the original mesh.
@@ -206,13 +213,27 @@ When a `SkinnedMeshRenderer` is skinned, Unity transforms POSITION / NORMAL / TA
 
 > ⚠️ **Breaking change when upgrading from `1.4.x`**: everything baked by `1.4.x` and earlier is in object space, while `1.5.0` materials default to `Tangent Space` — the outline comes out globally skewed with **no compile-time or runtime error of any kind**. Either **re-bake once** (recommended, and you gain skinning support) or set the material's **Smooth Normal Space** back to `Object Space`. Models handled by [Auto-Bake on Import](#-auto-bake-on-import) are re-baked automatically, no action needed. See the [full documentation](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#存储空间) for details.
 
+## 🪄 Editing Normals and Outline Strength
+When the calculated result is not what you want, click **`✎ Edit Normals in Scene View`** in the tool window and edit it right in the Scene view.
+
+**Direction**: select points and drag the handle to rotate; the outline follows. You can also average, smooth, aim at a target point, or go back to the calculated result.
+
+![Editing normal directions](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_direction.gif)
+
+**Strength**: paint the outline width with a brush; painting down to `0` removes the outline entirely.
+
+![Painting outline strength](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_strength.gif)
+
+Regenerating overwrites manually edited directions, with a warning first; painted strength is kept. For the controls, where strength is stored, and the material settings, see the [full documentation](Packages/com.alefeng.outlinesmoothnormalsgenerator/README_EN.md#normal-editing).
+
 ## 🎨 Using the Outline In-Game
 After importing the Sample for your pipeline (two passes: Pass0 backface-extrusion outline + Pass1 basic NPR shading):
 
 1. Create a new material and set its shader to `OutlineSmoothNormalsGenerator/Outline URP` (or `... /Outline Built-in`).
 2. In the material inspector's **Smooth Normal Source**, pick the **same** storage channel you used when generating; for vertex color mode, also set **Vertex Color Channel** to the same pair.
 3. Set **Smooth Normal Space** to the same [storage space](#-storage-space) you baked with (default `Tangent Space`). ⚠ Getting this one wrong produces **no error at all** — the outline is merely skewed as a whole, so check it first whenever an outline looks off.
-4. Adjust outline color and width. The **width mode** can be **screen space** (uniform width, independent of distance) or **world space** (offset in world units, shrinking with distance).
+4. If you painted outline strength, set **Outline Strength Source** to the matching source.
+5. Adjust outline color and width. The **width mode** can be **screen space** (uniform width, independent of distance) or **world space** (offset in world units, shrinking with distance).
 
 The `VertexNormal` mode extrudes along the raw vertex normals — the "without this tool" look, handy for a direct comparison.
 
@@ -233,11 +254,19 @@ Packages/com.alefeng.outlinesmoothnormalsgenerator/     ← package root
 │   ├── OutlineSmoothNormalsCalculator.cs         ← Smooth-normal core (angle-weighted + tolerance merge)
 │   ├── OutlineSmoothNormalsCodec.cs              ← Storage format codec (C# mirror of the .hlsl)
 │   ├── StorageWriter.cs                          ← Writes vertex color / tangent / TEXCOORD
+│   ├── OutlineNormalsImportProcessor.cs          ← Auto-bake on import
+│   ├── OutlineNormalsSettings.cs                 ← Auto-bake config
+│   ├── OutlineMeshValidator.cs                   ← Mesh health check
 │   ├── OutlineShaderGUI.cs                       ← Custom material inspector
+│   ├── NormalEdit/                               ← Normal editing (stage, panel, brush)
+│   ├── Localization/                             ← UI strings (Chinese / English / Japanese)
+│   ├── UI/                                       ← Palette, styles, and draw primitives
 │   ├── Shader/OutlinePreview.shader              ← Editor-only preview shader
 │   └── OutlineSmoothNormalsGenerator.Editor.asmdef
 ├── Shader/
-│   └── OutlineSmoothNormals.hlsl                 ← THE single source of truth: decode + extrusion math
+│   ├── OutlineSmoothNormals.hlsl                 ← THE single source of truth: decode + extrusion math
+│   ├── OutlinePassCommon / URP / BuiltIn.hlsl    ← Outline Pass templates
+│   └── Demo/OutlineNPR.hlsl                      ← Demo-only NPR lighting
 └── Samples~/
     ├── URP/                                      ← Sample: URP outline shader + demo scene
     └── BuiltIn/                                  ← Sample: Built-in outline shader + demo scene
@@ -247,7 +276,7 @@ Packages/com.alefeng.outlinesmoothnormalsgenerator/     ← package root
 
 ## 📋 Roadmap
 - Provide an HDRP version of the outline shader.
-- Batch processing of multiple meshes / entire folders.
+- Batch processing of entire folders.
 - More outline styles (depth-aware width, per-material colors, etc.).
 
 ## 📄 License

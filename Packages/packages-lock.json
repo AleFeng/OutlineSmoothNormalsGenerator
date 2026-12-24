@@ -4,7 +4,9 @@
       "version": "file:com.alefeng.outlinesmoothnormalsgenerator",
       "depth": 0,
       "source": "embedded",
-      "dependencies": {}
+      "dependencies": {
+        "com.unity.modules.physics": "1.0.0"
+      }
     },
     "com.coplaydev.unity-mcp": {
       "version": "https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main",

@@ -64,12 +64,21 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   ├── OutlineNormalsImportProcessor.cs             ← Auto-bake on import (AssetPostprocessor + hooks)
 │   ├── OutlineNormalsSettings.cs                    ← Auto-bake config (persisted to ProjectSettings/)
 │   ├── OutlineMeshValidator.cs                      ← Mesh health check
+│   ├── NormalEdit/                                  ← Normal editing (Scene view editing stage)
+│   │   ├── OutlineNormalEditStage.cs                ← The stage: enter / apply / cancel
+│   │   ├── OutlineNormalEditData.cs                 ← Undoable editing state
+│   │   ├── OutlineNormalEditTool.cs                 ← Selection, rotation handle, shortcuts
+│   │   ├── OutlineStrengthBrush.cs                  ← Outline strength brush
+│   │   ├── OutlineNormalOps.cs                      ← Direction and strength operations
+│   │   ├── OutlineNormalEditView.cs                 ← Drawing of segments and points
+│   │   └── OutlineNormalEditOverlay.cs              ← The editing panel in the Scene view
 │   ├── OutlineShaderGUI.cs                          ← Custom material inspector for the outline shader
 │   ├── Localization/                                ← UI strings (Chinese / English / Japanese)
 │   │   ├── OutlineLocale.cs                         ← Language switching core (EditorPrefs + the switch widget)
 │   │   ├── LocWindow.cs                             ← Tool window strings
 │   │   ├── LocValidator.cs                          ← Mesh health check strings
 │   │   ├── LocShaderGUI.cs                          ← Material inspector strings
+│   │   ├── LocNormalEdit.cs                         ← Normal editing strings
 │   │   └── LocLog.cs                                ← Console log strings + the shared prefix
 │   ├── UI/                                          ← Editor look & feel (palette / styles / draw primitives)
 │   │   ├── OutlineEditorStyles.cs                   ← The single source for the palette and every GUIStyle
@@ -107,11 +116,15 @@ The core package **does not include** the outline shader — that would tie the 
 
 They can coexist (different names), but a project has only one pipeline, so normally you only need the matching one.
 
+![The Samples tab of this package in the Package Manager; click Import](./Docs~/Images/samples_import.png)
+
 > The tool itself is in the core package; the menu **`Tools > Smooth Normal Generator`** is available right after the package is installed. Importing a Sample only gets you the outline shader — it has nothing to do with whether the tool menu appears.
 
 ---
 
 ## Quick Start
+
+![Quick start: pick a target → generate → orbit the preview](./Docs~/Images/quickstart.gif)
 
 ![The "Smooth Normal Generator" tab: control panel on the left, data channel status top-right, live outline preview bottom-right](./Docs~/Images/tool_generate.png)
 
@@ -205,9 +218,18 @@ Two more tabs below the storage-mode panel — **Object Space / Tangent Space** 
 - The whole block greys out under **Tangent Channel** storage: there the tangent *is* the data, so there is no basis left to rebuild from — and none needed.
 - ⚠ The material's **Smooth Normal Space** must match what you pick here, otherwise the whole outline is skewed and nothing is reported.
 
+### Left Panel · Outline Strength Channel
+Decides where each vertex's **outline strength** is stored (see [Outline Strength](#outline-strength) for how to choose). The first option depends on the storage mode: **Off** when the direction is stored in vertex color, **With Normal** otherwise. The other four are the vertex color channels `R / G / B / A`.
+
+- Vertex color channels occupied by the smooth normal are greyed out.
+- After enabling a vertex color channel for the first time, click Generate once to set it to full width.
+- Existing strength is **kept** when you regenerate. If that location holds data of unknown origin, you are asked whether to keep or reset it.
+
 ### Left Panel · Generate
 - The **Merge Tolerance** slider (default `0.0001`; see [Merge Tolerance](#merge-tolerance)).
 - The **▶ Generate Smooth Normals** button: its label shows the current storage channel and checked count live (e.g. "→ Vertex Color ×6"); clicking it computes and writes into `sharedMesh` for every checked mesh.
+- **✎ Edit Normals in Scene View**: opens [Normal Editing](#normal-editing) for the focused mesh.
+- If any checked mesh has **manually edited directions**, you are warned before generating and can overwrite, skip those meshes, or cancel.
 - If the focused mesh has data problems, a **health check** card appears at the top of this region (see [Mesh Health Check](#mesh-health-check)); on errors you're asked to confirm before generating.
 
 ### Left Panel Bottom · Save
@@ -236,6 +258,10 @@ The embedded live preview: **left-drag to orbit, scroll to zoom, middle-drag to 
 | | **Show in Scene View** | Draw both sets of normals into the Scene view as well; see the next section. |
 | **Camera** | Yaw / Pitch / Distance | Set the view precisely (you can also drag / scroll in the viewport). |
 | | Reset View | Reset the angles and auto-frame all checked meshes. |
+
+![Width modes: screen space stays the same at any distance, world space shrinks with distance](./Docs~/Images/width_mode.gif)
+
+![Smooth normals (green) and original normals (blue) together: a hard corner has three original normals but only one smooth normal](./Docs~/Images/normals_compare.png)
 
 > The overlay segments in the embedded preview are drawn only for the **focused** mesh; the preview render shows **all checked** meshes (laid out at their relative positions in the hierarchy when multi-selected).
 
@@ -285,6 +311,8 @@ When a `SkinnedMeshRenderer` skins a mesh, Unity transforms **POSITION / NORMAL 
 
 So an object-space direction stored in vertex color / TEXCOORD ends up with "the vertices following the bones while the extrusion direction stays in bind pose": the outline tears apart as soon as a joint bends.
 
+![Skinning compared: in object space (left) the outline disappears on the bent part; in tangent space (right) it stays complete](./Docs~/Images/skinned_space.gif)
+
 Tangent-space coordinates, on the other hand, are a **skinning invariant**: with `S = a·T + b·B + c·N`, skinning applies approximately a rotation `R` to that vertex, and since `N` and `T` are both transformed along with it, `a·T' + b·B' + c·N' = R·S` — exactly the direction it should be after skinning, while `(a, b, c)` never changes. This is the same reason normal maps work on skeletal animation.
 
 ### Usage notes
@@ -296,6 +324,99 @@ Tangent-space coordinates, on the other hand, are a **skinning invariant**: with
 - Precision is unaffected: what is encoded is still a unit direction, still ~1° in vertex color.
 
 > Where UVs degenerate (three collinear or coincident UVs) the tangent is a zero vector or collinear with the normal and cannot form an orthogonal basis. Such vertices are reported as a ratio by the [Mesh Health Check](#mesh-health-check), and the outline there degrades to extruding along the original vertex normal.
+
+---
+
+## Outline Strength
+
+Besides the direction, every vertex can store an **outline strength** from `0` to `1` that controls the local outline width: `1` is the width set on the material, `0` means no outline at all.
+
+![Painting the outline of one ear down to 0 in the Scene view, then restoring it](./Docs~/Images/edit_strength.gif)
+
+### Where it is stored
+
+| Source | Location | Use it when | Cost |
+| --- | --- | --- | --- |
+| **With Normal** | Tangent storage: `tangent.w`; UV storage: the `z` of the same channel | The direction is stored in the tangent or a UV | UV storage takes 4 more bytes per vertex; not available when the direction is in vertex color |
+| **Vertex Color** | Any one of `R / G / B / A` | The most common choice; can also be painted in a DCC tool and imported with the FBX | One 8-bit vertex color channel |
+| **Width mask texture** | The R channel of a grayscale texture, sampled with `TEXCOORD0` | You already have a mask texture | One texture sample in the vertex stage; the tool only reads it and cannot paint it |
+
+Paint the first two with the brush in [Normal Editing](#normal-editing). The width is read **per vertex**, so detail depends on vertex density — a texture does not make it finer.
+
+### Material settings
+
+**Outline Strength Source** on the material must match the choice in the tool:
+
+| Outline Strength Channel in the tool | Outline Strength Source on the material |
+| --- | --- |
+| Off / With Normal | `With Normal` |
+| `R` / `G` / `B` / `A` | `Vertex Color R` / `G` / `B` / `A` |
+| — (using a mask texture) | `Width Mask`, plus an **Outline Width Mask** texture (turn sRGB off in its import settings) |
+
+> Data without painted strength is always full width, so existing data and materials look the same after upgrading and need no re-bake.
+
+> ⚠️ If a mesh has **Mesh Compression** enabled, strength stored in `tangent.w` is lost on save (it returns to full width). Use a vertex color channel instead, or turn compression off for that mesh.
+
+---
+
+## Normal Editing
+
+When the calculated result is not what you want, edit the **direction** and the **outline strength** of the smooth normals directly in the Scene view.
+
+![Selecting corners of a cube and rotating their normals; the outline follows](./Docs~/Images/edit_direction.gif)
+
+### Entering and leaving
+
+1. In the tool window, click the mesh you want to edit to make it the **focus**.
+2. Click **`✎ Edit Normals in Scene View`** below Generate. The Scene view switches to an isolated editing stage (similar to Prefab Mode) that shows only this model.
+3. When done, click **`Apply`** in the panel to write back to the mesh, or **`Exit`**, where you can discard the changes.
+4. Click **`Save`** in the tool window to write to disk.
+
+- You edit a temporary copy: the mesh is untouched until you apply, and the scene is never marked dirty.
+- Scene objects, models, prefabs, and Mesh assets can all be edited, always in the bind pose.
+- Children with mirrored or non-uniform scale are shown in the mesh's own coordinates, so they may face a different way than in the scene. The result is not affected.
+- If the current storage channel holds no usable smooth normals, editing starts from the calculated result, and the panel says so.
+- `Ctrl+Z` / `Ctrl+Y` work normally inside the stage.
+- Play mode is blocked while editing, and changed scripts recompile only after you leave.
+
+### The editing panel
+
+![The editing panel: direction on the left, outline strength on the right](./Docs~/Images/edit_panel.png)
+
+### Direction
+
+Vertices at the same position are always selected and edited as **one point**, so editing never cracks the outline.
+
+| Action | How |
+| --- | --- |
+| Select | Click or drag a box; `Shift` adds, `Ctrl` removes; `Ctrl+A` all, `Ctrl+I` invert, `Esc` clear, `L` select linked |
+| Rotate | Drag the rotation handle; hold `Ctrl` to snap; the handle follows Global / Local in the toolbar |
+| Set a direction | Type XYZ in the panel (object space) |
+| Average | Give all selected points the same averaged direction |
+| Smooth | Move towards neighboring points; click repeatedly for more |
+| Flip / Reset | Reverse the direction / go back to the calculated smooth normal |
+| Copy / Paste | `Ctrl+C` / `Ctrl+V` |
+| Target point | Shows a draggable target; make normals spread **away from** it (good for hair and rounded parts) or **point at** it |
+| Frame | `F` frames the selected points |
+
+Only visible points can be selected by default; turn on **X-Ray** to reach hidden ones.
+
+### Outline strength
+
+Choose an [Outline Strength Channel](#left-panel--outline-strength-channel) in the tool window before you start editing, then switch the panel to Outline Strength. The model shows a heat map: blue = `0`, red = `1`.
+
+| Action | How |
+| --- | --- |
+| Paint | Drag with the left button to move towards the **target value**; a target of `0` erases the outline |
+| Smooth | Hold `Shift` while painting |
+| Restore full width | Hold `Ctrl` while painting |
+| Brush size | `[` / `]`, or the slider in the panel |
+| Fill | Set the selected points (select them in Direction) or the whole mesh to the target value |
+
+### Notes
+
+- **Regenerating overwrites manually edited directions**; you are warned first, and painted strength is kept. The "edited by hand" mark is stored with the mesh asset as a label in its `.meta` (`OSN-Edited-*`), so the warning still appears after restarting Unity.
+- Meshes inside model files (`.fbx` etc.) are read-only. After applying, use **`⧉ Duplicate to standalone Mesh…`** before saving.
 
 ---
 
@@ -393,7 +514,7 @@ Vertices at the "same position" are merged and averaged. But seam vertices typic
 The "Data Channel Overview" on the right shows each channel's status:
 
 - `● Likely smooth normals` — a strong heuristic matched
-- `▲ Possibly an old format` — TEXCOORD only: 3 components, likely data baked with `1.6.x` or earlier; needs a re-bake
+- `▲ Possibly an old format` — TEXCOORD only: 3 components of near-unit length, likely data baked with `1.6.x` or earlier; needs a re-bake (data with [outline strength](#outline-strength) also has 3 components, but is not marked as old)
 - `○ Has data` — has data, but can't tell whether it's smooth normals
 - `✕ Empty` — the channel has no data
 
@@ -412,6 +533,8 @@ The "Data Channel Overview" on the right shows each channel's status:
 | `↺ Revert this change` | Roll back to the state before this generate / clear. |
 
 > **This tool does not rely on Unity's Undo.** `Undo.RecordObject` does not reliably track mesh vertex data, and is entirely ineffective for immutable imported sub-assets. "Revert this change" is the tool's own session snapshot — treat it as authoritative; the snapshot is invalidated when you close the window or switch targets.
+>
+> The [Normal Editing](#normal-editing) stage is the exception: it undoes its own editing data, so `Ctrl+Z` is safe to use there.
 
 Clearing is inside each storage mode's panel (vertex color clears by channel pair; tangent restores real tangents via "Recalculate Tangents"; TEXCOORD clears per channel).
 
@@ -424,7 +547,10 @@ Clearing is inside each storage mode's panel (vertex color clears by channel pai
 1. Create a new material for the model and set its shader to `OutlineSmoothNormalsGenerator/Outline URP` (or `... /Outline Built-in`).
 2. In **Smooth Normal Source**, pick the **same** storage channel you used when generating (vertex color / tangent channel / `TEXCOORD0`–`TEXCOORD7`). For vertex color mode, also set **Vertex Color Channel** to the same pair used when baking.
 3. Set **Smooth Normal Space** to the same [storage space](#storage-space) you generated with (`Tangent Space` by default). ⚠ Getting this one wrong **raises no error** — the outline is simply skewed as a whole, so check it first when the outline looks off.
-4. Adjust outline color and width. **Width Mode** can be **screen space** (uniform width, distance-independent) or **world space** (offset in world units, shrinking with distance).
+4. If you painted [outline strength](#outline-strength), set **Outline Strength Source** to the matching source.
+5. Adjust outline color and width. **Width Mode** can be **screen space** (uniform width, distance-independent) or **world space** (offset in world units, shrinking with distance).
+
+![The material inspector: these settings must match the ones used when generating](./Docs~/Images/material_inspector.png)
 
 The `VertexNormal` mode extrudes along the raw vertex normals — the "without this tool" look, handy for a direct comparison.
 
@@ -521,6 +647,28 @@ Pass
 }
 ```
 
+#### Step 3 (optional): Enable outline strength
+
+[Outline strength](#outline-strength) is **off by default** in custom shaders, and the outline is always full width. To enable it, add two things.
+
+A macro **before** `include OutlineSmoothNormals.hlsl`. In URP, add it to **every pass** that uses `OSN_OUTLINE_MATERIAL_FIELDS`, otherwise the CBUFFERs of the passes no longer match; in Built-in, only the outline pass needs it:
+
+```hlsl
+#define OSN_OUTLINE_STRENGTH
+#include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
+```
+
+And two more properties in the `Properties` block:
+
+```shaderlab
+[Enum(With Normal, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4, Width Mask, 5)]
+_OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+[NoScaleOffset]
+_OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
+```
+
+If you wrote your own frag, call `OSN_ClipZeroStrength(IN.strength)` at the top; otherwise single-sided surfaces with strength `0` still show the outline color from behind.
+
 #### Four things you must watch out for
 
 - **The include order is fixed.** `OutlineSmoothNormals.hlsl` must come **before** the property declarations (they use macros defined in it), and the Pass template **after** them (its vertex shader uses those uniforms). Get the order wrong and it simply fails to compile.
@@ -564,6 +712,18 @@ Internally `OSN_GetSmoothNormalOS` is two steps: "decode → resolve by storage 
 
 `OSN_ApplyOutlineOffset` handles three things that are easy to get wrong: transforming the normal with the inverse-transpose matrix (otherwise the outline skews under non-uniform scale), taking the offset direction in **clip space** (otherwise it's affected by FOV / aspect ratio), and guarding against a zero-length direction (otherwise a normal facing straight at the camera makes `normalize` produce NaN and the GPU drops the whole triangle). The last argument is the width mode: `0` screen space (uniform width), `1` world space (shrinking with distance).
 
+To support [outline strength](#outline-strength), fetch one more factor and multiply it into the width (the last argument is the sampled mask value; pass `1` if you do not use a mask):
+
+```hlsl
+float strength = OSN_GetOutlineStrength(
+    _OutlineStrengthSrc, _SmoothNormalSrc, v.color, v.tangent,
+    v.uv0.xyz, v.uv1.xyz, v.uv2.xyz, v.uv3.xyz,
+    v.uv4.xyz, v.uv5.xyz, v.uv6.xyz, v.uv7.xyz,
+    1.0);
+
+o.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth * strength, _OutlineWidthMode);
+```
+
 ### Minimal form (storage mode hard-coded in the shader)
 
 Production projects usually settle on one storage mode project-wide. There is then no need to keep the runtime switch on the material, and therefore no need to declare 8 TEXCOORDs — just call the matching decoder, with zero branching:
@@ -578,6 +738,8 @@ smoothNormalOS = OSN_TangentToObject(smoothNormalOS, v.normal, v.tangent); // ta
 Object-space storage drops the second line. For TEXCOORD storage replace the first line with `OSN_OctDecode(v.uv1.xy)` (that channel stores a two-component octahedral encoding — the same encoding as vertex color, only far more precise); for tangent-channel storage replace it with `normalize(v.tangent.xyz)` (that mode is always object space, so the second line isn't needed either).
 
 > ⚠️ **Note for projects upgrading from `1.6.x` and earlier**: this line used to be `normalize(v.uv1.xyz)`. Because you never call this library's decoder, upgrading the package **will not** break it right away — but **it breaks the moment you re-bake**. Changing it to `OSN_OctDecode(v.uv1.xy)` and re-baking are two things that must be done together; see [Upgrading from 1.6.x and Earlier](#upgrading-from-16x-and-earlier).
+
+If you need outline strength, multiply the width by the stored value directly: the channel itself for vertex color (e.g. `v.color.r`), `saturate(abs(v.tangent.w))` for tangent storage, or `saturate(1.0 - v.uv1.z)` for TEXCOORD storage.
 
 `Smooth Normal Source` / `Smooth Normal Space` in the material inspector are dead weight at that point and the two properties can be left undeclared — but **do write a comment in the shader stating which combination you hard-coded**, or there will be no trail to follow when the storage mode changes later.
 
@@ -615,6 +777,8 @@ float3 smoothNormalOS = OctDecode(v.uv1.xy);    // or TEXCOORD1
 
 - Smooth-normal computation is based on **vertex position merging**, tolerance default `0.0001` (see "Merge Tolerance" above).
 - Modifying `sharedMesh` affects **every** object using that mesh. To affect a single object only, duplicate it first with "Duplicate to standalone Mesh".
+- **Regenerating overwrites manually edited normal directions** (you are warned first); painted outline strength is kept.
+- If a mesh has Mesh Compression enabled, outline strength stored in `tangent.w` is lost on save; see [Outline Strength](#outline-strength).
 - **Tangent-channel mode overwrites the mesh's original tangents**, so shaders sampling a normal map get a wrong TBN.
 - `Editor/Shader/OutlinePreview.shader` is for editor preview only — don't use it in production. If it's missing (usually an incomplete package install), the preview degrades to flat color with no outline offset.
 - What is stored is always a **full 3D direction**, with no hemisphere compression; whether it lives in object space or tangent space is decided by [Storage Space](#storage-space).

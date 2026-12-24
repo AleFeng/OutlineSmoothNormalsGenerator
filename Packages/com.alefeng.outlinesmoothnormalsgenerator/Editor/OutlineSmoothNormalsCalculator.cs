@@ -99,6 +99,24 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         /// <summary>
+        /// 把「位置相同」的顶点归并成点，返回每个顶点所属点的下标。与 <see cref="Calculate"/>
+        /// 用同一套分组规则：同一个点上的顶点，算出来的平滑法线必然相同。
+        /// </summary>
+        internal static int[] BuildPointMap(Vector3[] vertices, float mergeTolerance, out int pointCount)
+        {
+            var keys   = BuildQuantizedKeys(vertices, Mathf.Clamp(mergeTolerance, MinMergeTolerance, MaxMergeTolerance));
+            var points = new Dictionary<Vector3Int, int>(keys.Length, GridKeyComparer.Instance);
+            var map    = new int[keys.Length];
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (!points.TryGetValue(keys[i], out int p)) points[keys[i]] = p = points.Count;
+                map[i] = p;
+            }
+            pointCount = points.Count;
+            return map;
+        }
+
+        /// <summary>
         /// 分组键的相等比较器。
         ///
         /// 存在的理由只有哈希质量：Unity 的 <c>Vector3Int.GetHashCode</c> 是

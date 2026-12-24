@@ -31,6 +31,8 @@ Outline Smooth Normals Generator 是一款面向 `Unity` 的**编辑器工具**�
 
 ![alt text](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/comp_cube.png)
 
+![角色描边对比：左为平滑法线，中为原始法线，右为平滑法线数据可视化](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/comp_char.png)
+
 ## 📜 目录
 - [Outline Smooth Normals Generator - 平滑法线描边生成器](#outline-smooth-normals-generator---平滑法线描边生成器)
   - [📜 目录](#-目录)
@@ -50,6 +52,7 @@ Outline Smooth Normals Generator 是一款面向 `Unity` 的**编辑器工具**�
   - [📥 导入时自动烘焙](#-导入时自动烘焙)
   - [🧩 三种存储方式](#-三种存储方式)
   - [🧭 存储空间](#-存储空间)
+  - [🪄 编辑法线与描边强弱](#-编辑法线与描边强弱)
   - [🎨 在游戏中使用描边](#-在游戏中使用描边)
   - [📖 详细文档](#-详细文档)
   - [📁 目录结构](#-目录结构)
@@ -66,7 +69,7 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 2. **烘焙进网格** —— 把平滑法线写入**顶点色 / 切线 / UV** 中的一处，不改动用于光照的原始法线。
 3. **Shader 采样外扩** —— 描边 Shader 在顶点阶段读取这条平滑法线做屏幕空间等宽偏移，得到平滑闭合的描边。
 
-整个过程在编辑器内完成，支持**实时预览、法线可视化对比、通道状态检查、Undo 与单通道清除**。
+整个过程在编辑器内完成，支持**实时预览、法线可视化对比、手动编辑法线与描边强弱、通道状态检查、单通道清除与会话快照还原**。
 
 ![alt text](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/tool_generate.png)
 
@@ -78,10 +81,12 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 | 存储空间 | 与「存进哪个通道」正交的另一维度：方向可写在**对象空间**或**切线空间**（默认切线空间）。切线空间坐标是**蒙皮不变量**，解决顶点色 / TEXCOORD 不参与蒙皮导致的 `SkinnedMeshRenderer` **描边撕裂**；不占用切线，法线贴图照常可用。 |
 | 导入时自动烘焙 | 命中规则 ——**文件名后缀**（默认 `_Outline`）与**文件夹路径**，各自可勾选、同时勾选取交集 —— 的模型在（重）导入时自动烘焙平滑法线，**非破坏性**、无需手动操作。工具窗口「导入自动烘焙」页签配置（存 `ProjectSettings/`），另有自定义命中规则 / 自定义存储两个扩展委托。 |
 | 网格健康检查 | 生成 / 烘焙前扫描并汇报缺法线、退化三角、NaN、单点重合顶点过多、未开启 Read/Write 等问题；Error 生成前二次确认，自动烘焙时自动跳过。 |
+| 法线编辑 | 在 Scene 视图的独立编辑舞台里，手动修改平滑法线的方向：旋转、平均、平滑、指向目标、复制粘贴、重置等，支持撤销。重合顶点始终一起修改，描边不会断开。 |
+| 描边强弱 | 每个顶点可单独控制描边宽度，用画刷直接涂抹，可以**刷到 0**。可存进顶点色、切线或 UV，Shader 也能读取现成的宽度遮罩贴图。 |
 | 实时描边预览 | 内嵌预览视口，左键旋转 / 滚轮缩放 / 中键平移；实时调节描边宽度、颜色、模型光滑度 / 金属度 / 基础色与背景色。 |
 | 法线可视化对比 | 可同时叠加绘制「平滑法线」与「原始法线」线段，直观对比硬边处的方向差异，即时验证生成效果。 |
 | Scene 视图法线叠加 | 把上述两组线段画到场景中的真实对象上；`SkinnedMeshRenderer` 按**当前姿势**求值，因而可在动画播放时验证切线空间数据。顶点数多时自动抽稀，并在面板上标明采样比例。 |
-| 数据通道状态总览 | 实时显示各通道是「● 含平滑法线 / ○ 有原始数据 / ✕ 空」，避免误覆盖已有的顶点色或 UV 数据。 |
+| 数据通道状态总览 | 实时显示各通道是「● 可能是平滑法线 / ▲ 可能是旧版格式 / ○ 有数据 / ✕ 空」，避免误覆盖已有的顶点色或 UV 数据。 |
 | 网格信息面板 | 一览顶点数、三角面数、SubMesh 数，以及是否含法线 / 切线 / 顶点色 / 各 UV 通道。 |
 | 数据安全 | 会**阻止对只读导入资产的假保存**，并提供「另存为独立 Mesh」一键复制可写 `.asset` 并回填到对象；另有会话快照「还原本次修改」。 |
 | 合并容差 | 接缝顶点经 DCC 导出 / FBX 浮点截断后往往差 1e-6 量级，容差（默认 0.0001）让它们仍能正确合并。 |
@@ -92,6 +97,8 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 ### 为什么需要平滑法线
 - **普通法线描边**：在硬边处逐顶点法线方向不一致，外扩后描边错位、开裂，棱角处尤其明显。
 - **平滑法线描边**：位置相同的顶点共享同一条外扩方向，描边沿轮廓平滑闭合；而着色仍使用原始法线，**不影响正常光照与法线贴图**。
+
+![硬边角上有三条朝向不同的原始法线（蓝），平滑法线（绿）只有一条](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/normals_compare.png)
 
 因此平滑法线只作为「外扩方向」的额外数据存进空闲通道，是一种低成本、非侵入的解决方案。
 
@@ -112,7 +119,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 这样装的是 `main` 的最新提交。**要固定版本，把 `#<tag>` 加在整条 URL 的最末尾**（必须在 `?path=` 之后）：
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.8.1
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.9.0
 ```
 
 可用的 tag 见 [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases)。
@@ -162,7 +169,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 >
 > ⚠️ 修改 `sharedMesh` 会影响所有引用该网格的对象。只想作用于单个对象时，同样用「另存为独立 Mesh」。
 
-<!-- ![](Documents/quickstart.gif) 快速开始：选择 → 生成 → 预览 -->
+![快速开始：选择 → 生成 → 预览](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/quickstart.gif)
 
 ## 📥 导入时自动烘焙
 除了上面的手动流程，工具还能在模型**导入时自动烘焙**：把模型文件名改成带约定后缀（默认 `_Outline`，如 `Hero_Outline.fbx`），它一旦（重）导入，平滑法线就被自动写进网格 —— 无需打开工具、无需另存独立 Mesh。**非破坏性**：去掉后缀或关闭开关后重新导入，即恢复原始网格。
@@ -200,13 +207,28 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 
 > ⚠️ **从 `1.4.x` 升级的破坏性变更**：`1.5.0` 起存储空间默认切线空间，材质的 **Smooth Normal Space** 也随之默认 `Tangent Space`，而旧数据都是按对象空间烘的。二选一修正：**重新烘焙一次**（推荐，顺带获得蒙皮支持），或把材质该项改回 `Object Space`。走「导入时自动烘焙」的模型会自动重烘，无需干预。详见[详细文档](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#存储空间)。
 
+## 🪄 编辑法线与描边强弱
+自动计算的结果不满意时，点工具窗口里的 **`✎ 在 Scene 视图中编辑法线`**，可以直接在 Scene 视图里修改。
+
+**改方向**：选中点，拖动手柄旋转，描边随之变化。也可以平均、平滑、指向目标点或恢复为自动计算的结果。
+
+![编辑法线方向](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_direction.gif)
+
+**改强弱**：用画刷涂抹描边宽度，刷到 `0` 就完全没有描边。
+
+![用画刷控制描边强弱](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_strength.gif)
+
+重新生成会覆盖手动修改的方向，生成前会先提醒；画好的强弱会保留。
+操作方法、强弱的存放位置与材质设置，见[详细文档](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#法线编辑)。
+
 ## 🎨 在游戏中使用描边
 从 Sample 导入对应管线的 Shader 后（两 Pass：Pass0 背面外扩描边 + Pass1 基础 NPR 着色）：
 
 1. 为模型新建材质，Shader 选择 `OutlineSmoothNormalsGenerator/Outline URP`（或 `... /Outline Built-in`）。
 2. 在材质面板的 **Smooth Normal Source** 中选择与**生成时一致**的存储通道；顶点色模式还需把 **Vertex Color Channel** 设成相同的通道对。
 3. 把 **Smooth Normal Space** 设成与生成时一致的[存储空间](#-存储空间)（默认 `Tangent Space`）。⚠ 这一项选错**不会报错**，只是描边整体偏斜。
-4. 调整描边颜色与宽度。**宽度模式**可选 **屏幕空间**（等宽，不随距离变化）或 **世界空间**（按世界单位偏移，近大远小）。
+4. 如果画过描边强弱，把 **Outline Strength Source** 设成对应的来源。
+5. 调整描边颜色与宽度。**宽度模式**可选 **屏幕空间**（等宽，不随距离变化）或 **世界空间**（按世界单位偏移，近大远小）。
 
 `VertexNormal` 模式沿原始顶点法线外扩，即「未使用本工具」的对照效果，可直观对比。
 
@@ -227,11 +249,19 @@ Packages/com.alefeng.outlinesmoothnormalsgenerator/     ← 包根
 │   ├── OutlineSmoothNormalsCalculator.cs         ← 平滑法线计算（角度加权 + 容差合并）
 │   ├── OutlineSmoothNormalsCodec.cs              ← 存储格式编解码（.hlsl 的 C# 镜像）
 │   ├── StorageWriter.cs                          ← 写入顶点色 / 切线 / TEXCOORD
+│   ├── OutlineNormalsImportProcessor.cs          ← 导入时自动烘焙
+│   ├── OutlineNormalsSettings.cs                 ← 自动烘焙配置
+│   ├── OutlineMeshValidator.cs                   ← 网格健康检查
 │   ├── OutlineShaderGUI.cs                       ← 描边材质自定义 Inspector
+│   ├── NormalEdit/                               ← 法线编辑（舞台、面板、画刷）
+│   ├── Localization/                             ← 中 / 英 / 日界面文案
+│   ├── UI/                                       ← 配色、样式与绘制基元
 │   ├── Shader/OutlinePreview.shader              ← 编辑器预览专用
 │   └── OutlineSmoothNormalsGenerator.Editor.asmdef
 ├── Shader/
-│   └── OutlineSmoothNormals.hlsl                 ← 解码 + 外扩数学的【唯一真源】
+│   ├── OutlineSmoothNormals.hlsl                 ← 解码 + 外扩数学的【唯一真源】
+│   ├── OutlinePassCommon / URP / BuiltIn.hlsl    ← 描边 Pass 模板
+│   └── Demo/OutlineNPR.hlsl                      ← 演示用 NPR 光照
 └── Samples~/
     ├── URP/                                      ← Sample：URP 描边 Shader + 演示场景
     └── BuiltIn/                                  ← Sample：Built-in 描边 Shader + 演示场景
@@ -241,7 +271,7 @@ Packages/com.alefeng.outlinesmoothnormalsgenerator/     ← 包根
 
 ## 📋 待办事项
 - 提供 HDRP 版本的描边 Shader。
-- 批量处理多个网格 / 整个文件夹。
+- 批量处理整个文件夹。
 - 更多描边样式（深度感知宽度、按材质分色等）。
 
 ## 📄 许可
