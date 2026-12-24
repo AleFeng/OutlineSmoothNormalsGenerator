@@ -192,19 +192,19 @@ namespace OutlineSmoothNormalsGenerator
             "変更された {0} 個のメッシュを保存します。", count);
 
         public static string SaveTipBlockedExtra(int count) => OutlineLocale.Fmt(
-            "另有 {0} 个为只读（模型 / FBX 子资产 / 内置），需逐个「另存为」。",
-            "Another {0} are read-only (model / FBX sub-asset / built-in) and must be " +
-            "duplicated one by one.",
-            "他に {0} 個が読み取り専用（モデル / FBX サブアセット / 組み込み）で、" +
-            "1 つずつ「独立した Mesh として保存」する必要があります。", count);
+            "另有 {0} 个为只读（模型 / FBX 子资产 / 内置），需用下方的按钮保存。",
+            "Another {0} are read-only (model / FBX sub-asset / built-in). Use the buttons below " +
+            "to save them.",
+            "他に {0} 個が読み取り専用（モデル / FBX サブアセット / 組み込み）です。" +
+            "下のボタンで保存してください。", count);
 
         public static string SaveTipBlockedOnly(int count) => OutlineLocale.Fmt(
             "{0} 个已修改的网格不可直接保存（模型 / FBX / 内置只读），\n" +
-            "请逐个选中后用右侧「⧉ 另存为独立 Mesh…」。",
+            "请用下方的「保存到编辑文件」或「另存为独立 Mesh…」。",
             "{0} modified mesh(es) cannot be saved in place (model / FBX / built-in are " +
-            "read-only).\nSelect them one at a time and use \"⧉ Duplicate to standalone Mesh…\".",
+            "read-only).\nUse \"Save to Edit File\" or \"Duplicate to standalone Mesh…\" below.",
             "{0} 個の変更済みメッシュはそのまま保存できません（モデル / FBX / 組み込みは" +
-            "読み取り専用）。\n1 つずつ選択して右の「⧉ 独立した Mesh として保存…」を" +
+            "読み取り専用）。\n下の「編集ファイルに保存」または「独立した Mesh として保存…」を" +
             "使ってください。", count);
 
         public static string SaveTipSaved => OutlineLocale.Pick(
@@ -214,7 +214,7 @@ namespace OutlineSmoothNormalsGenerator
             "当前没有需要保存的修改。", "Nothing to save right now.", "保存が必要な変更はありません。");
 
         public static string BtnDuplicate => OutlineLocale.Pick(
-            "⧉  另存为独立 Mesh…", "⧉  Duplicate to standalone Mesh…", "⧉  独立した Mesh として保存…");
+            "另存为独立 Mesh…", "Duplicate to standalone Mesh…", "独立した Mesh として保存…");
 
         public static string BtnDuplicateTooltip => OutlineLocale.Pick(
             "把所有勾选的网格复制成独立可写的 .asset。\n\n" +
@@ -251,15 +251,15 @@ namespace OutlineSmoothNormalsGenerator
         public static string DialogPartialSaveBody(int count, string names) => OutlineLocale.Fmt(
             "以下 {0} 个已修改的网格不可直接保存" +
             "（模型 / FBX 子资产 / 内置资源，均为只读）：\n\n{1}\n\n" +
-            "请在列表中逐个选中它们，再用右侧「⧉ 另存为独立 Mesh…」复制成可写的 .asset。",
+            "模型里的网格可以用「保存到编辑文件」；其他的请用「另存为独立 Mesh…」复制成可写的 .asset。",
             "The following {0} modified mesh(es) cannot be saved in place " +
             "(model / FBX sub-asset / built-in resource — all read-only):\n\n{1}\n\n" +
-            "Select them one at a time in the list, then use " +
-            "\"⧉ Duplicate to standalone Mesh…\" to copy them into writable .assets.",
+            "For meshes inside a model, use \"Save to Edit File\". For the others, use " +
+            "\"Duplicate to standalone Mesh…\" to copy them into writable .assets.",
             "次の {0} 個の変更済みメッシュはそのまま保存できません" +
             "（モデル / FBX サブアセット / 組み込みリソースはいずれも読み取り専用）：\n\n{1}\n\n" +
-            "一覧で 1 つずつ選択し、右の「⧉ 独立した Mesh として保存…」で書き込み可能な " +
-            ".asset に複製してください。", count, names);
+            "モデル内のメッシュは「編集ファイルに保存」を、それ以外は「独立した Mesh として" +
+            "保存…」で書き込み可能な .asset に複製してください。", count, names);
 
         public static string SavePanelTitle => OutlineLocale.Pick(
             "另存为独立 Mesh", "Duplicate to standalone Mesh", "独立した Mesh として保存");
@@ -597,6 +597,83 @@ namespace OutlineSmoothNormalsGenerator
             "このメッシュは Mesh Compression が有効なため、tangent.w に保存した強弱は保存後に" +
             "失われます（最大幅に戻ります）。頂点カラーチャンネルを使うか、このメッシュの圧縮を" +
             "オフにしてください。");
+
+        // ── 描边深度偏移 ──────────────────────────────────────────────
+        // 「深度偏移 / Depth Offset / 深度オフセット」与 LocShaderGUI.HeaderDepth、
+        // LocNormalEdit.ModeDepth 是同一个概念，改一处要三处一起改。
+        public static string LabelDepthChannel => OutlineLocale.Pick(
+            "描边深度偏移通道", "Outline Depth Offset Channel", "アウトライン深度オフセットのチャンネル");
+
+        public static string LabelDepthChannelTooltip => OutlineLocale.Pick(
+            "把描边沿视线推远，藏到模型自己的表面后面：内部线消失，外轮廓保留。\n" +
+            "存哪个顶点色通道由这里决定，每个点推多远在 Scene 视图里绘制。",
+
+            "Pushes the outline away from the camera so it hides behind the model's own surface: " +
+            "inner lines disappear while the silhouette stays.\n" +
+            "This picks the vertex color channel. Paint the amount per point in the Scene view.",
+
+            "アウトラインを視線方向の奥へ押し込み、モデル自身の表面の裏に隠します。内側の線は" +
+            "消え、外側の輪郭は残ります。\n" +
+            "ここでは保存先の頂点カラーチャンネルを選びます。点ごとの量は Scene ビューで塗ります。");
+
+        public static string DepthOffHelp => OutlineLocale.Pick(
+            "不使用深度偏移。想隐藏鼻子、衣褶等内部线又保留外轮廓时，请选一个空闲的顶点色通道。",
+            "Depth offset is off. To hide inner lines such as the nose or folds while keeping the " +
+            "silhouette, pick a free vertex color channel.",
+            "深度オフセットを使いません。鼻やしわなどの内側の線を隠して外側の輪郭を残すには、" +
+            "空いている頂点カラーチャンネルを選んでください。");
+
+        public static string DepthVertexColorHelp(string channel) => OutlineLocale.Fmt(
+            "深度偏移存进顶点色 {0} 通道。材质的 Outline Depth Source 请选 Vertex Color {0}。",
+            "Depth offset is stored in the vertex color {0} channel. Set Outline Depth " +
+            "Source on the material to Vertex Color {0}.",
+            "深度オフセットは頂点カラーの {0} チャンネルに保存します。マテリアルの Outline Depth " +
+            "Source は Vertex Color {0} にしてください。", channel);
+
+        public static string DepthUnpaintedHelp => OutlineLocale.Pick(
+            "该通道还没有深度偏移数据，现在直接使用，描边会整体被推远。点「生成」后会设为不偏移。",
+            "This channel holds no depth offset data yet, so using it now pushes the whole outline " +
+            "back. Generating sets it to no offset.",
+            "このチャンネルにはまだ深度オフセットのデータがないため、このまま使うとアウトライン" +
+            "全体が奥へ押し込まれます。生成するとオフセットなしに設定されます。");
+
+        public static string VcHoldsDepth => OutlineLocale.Pick(
+            "用作深度偏移通道", "Used as the depth offset channel", "深度オフセット用チャンネル");
+
+        public static string LogDepthSuffix(string location) => OutlineLocale.Fmt(
+            " + 深度偏移 {0}", " + depth offset {0}", " + 深度オフセット {0}", location);
+
+        public static string FieldDepthOffset => OutlineLocale.Pick("深度偏移", "Depth offset", "深度オフセット");
+        public static string FieldDepthOffsetTooltip => OutlineLocale.Pick(
+            "画满的点推远多少（世界单位）。请与材质的 Outline Depth Offset 保持一致。",
+            "How far fully painted points are pushed back, in world units. Keep it equal to Outline " +
+            "Depth Offset on the material.",
+            "最大まで塗った点を奥へ押し込む距離（ワールド単位）。マテリアルの Outline Depth " +
+            "Offset と同じ値にしてください。");
+
+        public static string DialogDepthDataTitle => OutlineLocale.Pick(
+            "深度偏移通道已有数据", "The depth offset channel already has data", "深度オフセットチャンネルに既存データがあります");
+
+        public static string DialogDepthDataBody(string location, string meshes) => OutlineLocale.Fmt(
+            "以下网格的深度偏移存放位置（{0}）已有数据：\n{1}\n\n" +
+            "如果它就是之前画好的深度偏移，请选「沿用」。\n" +
+            "如果是别的用途（AO、遮罩等），沿用会让描边深浅错乱，重置则会覆盖原数据；" +
+            "原数据还有用的话，请取消并换一个空闲通道。",
+
+            "These meshes already have data where the depth offset is stored ({0}):\n{1}\n\n" +
+            "If it is depth offset you painted earlier, choose Keep.\n" +
+            "If it is used for something else (AO, masks, …), keeping it makes parts of the " +
+            "outline disappear and resetting overwrites the data. If you still need that data, " +
+            "cancel and pick a free channel.",
+
+            "次のメッシュの深度オフセットの保存先（{0}）には既にデータがあります：\n{1}\n\n" +
+            "以前に塗った深度オフセットであれば「そのまま使う」を選んでください。\n" +
+            "別の用途（AO、マスクなど）の場合、そのまま使うとアウトラインの一部が消え、" +
+            "リセットすると元のデータが上書きされます。元のデータが必要な場合は、キャンセルして" +
+            "空いているチャンネルを選んでください。", location, meshes);
+
+        public static string BtnDepthReset => OutlineLocale.Pick(
+            "重置为不偏移", "Reset to no offset", "オフセットなしにリセット");
 
         public static string DialogStrengthDataTitle => OutlineLocale.Pick(
             "强弱通道已有数据", "The strength channel already has data", "強弱チャンネルに既存データがあります");

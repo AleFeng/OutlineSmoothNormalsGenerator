@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using Depth = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.DepthChannel;
 using Mode = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StorageMode;
 using Pair = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.VertexColorChannel;
 using Space = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.NormalSpace;
@@ -22,8 +23,13 @@ namespace OutlineSmoothNormalsGenerator.Demo
             RoundTripAndPreserve();
             UnpaintedMeansFull();
             UvFormats();
+            DepthRoundTrip();
             DirectionOps();
             BrushOps();
+            FalloffWeights();
+            Mirroring();
+            MaskTexture();
+            DoubleSidedEdits();
             Debug.Log("[NormalEditSelfCheck] 全部通过");
         }
 
@@ -118,6 +124,30 @@ namespace OutlineSmoothNormalsGenerator.Demo
             Same(zero, StorageWriter.ReadStrength(mesh, Mode.UV, 1, Strength.WithNormal), "朝 -Z 平面刷到 0 后重新生成");
         });
 
+        /// <summary>深度偏移：没有数据时恒为 0；写入再读出一致；与强弱、方向各占通道互不影响。</summary>
+        private static void DepthRoundTrip() => WithCube(mesh =>
+        {
+            var none = new float[mesh.vertexCount];
+            Same(none, StorageWriter.ReadDepth(mesh, Depth.G), "没有顶点色");
+            StorageWriter.WriteToVertexColor(mesh, OutlineSmoothNormalsCalculator.Calculate(mesh));
+            Check(StorageWriter.IsDepthUnpainted(mesh, Depth.G) && !StorageWriter.HasDepthData(mesh, Depth.G), "填充值 128 应视为没画过");
+            Same(none, StorageWriter.ReadDepth(mesh, Depth.G), "填充值 128");
+
+            var before  = Direction(mesh, Mode.VertexColor, Pair.BA);
+            var painted = new float[mesh.vertexCount];
+            for (int i = 0; i < painted.Length; i++) painted[i] = i / (painted.Length - 1f);
+            StorageWriter.WriteStrength(mesh, painted, Mode.VertexColor, 1, Strength.R);
+            StorageWriter.WriteDepth(mesh, painted, Depth.G);
+            Same(painted, StorageWriter.ReadDepth(mesh, Depth.G), "往返");
+            Same(painted, StorageWriter.ReadStrength(mesh, Mode.VertexColor, 1, Strength.R), "写深度改动了强弱");
+            Same(before, Direction(mesh, Mode.VertexColor, Pair.BA), "写深度改动了方向");
+
+            StorageWriter.WriteDepth(mesh, none, Depth.G);
+            Check(mesh.colors32[0].g == 255 && !StorageWriter.HasDepthData(mesh, Depth.G), "不偏移应写成白色");
+            StorageWriter.WriteDepth(mesh, painted, Depth.Off);
+            Same(none, StorageWriter.ReadDepth(mesh, Depth.Off), "没选通道");
+        });
+
         /// <summary>方向运算：只动选中的点、结果恒为单位向量，且可逆的操作能还原。</summary>
         private static void DirectionOps()
         {
@@ -127,7 +157,7 @@ namespace OutlineSmoothNormalsGenerator.Demo
             foreach (int x in points) foreach (int y in points) foreach (int z in points)
                 positions.Add(new Vector3(x, y, z));
             var original = positions.ConvertAll(p => p.normalized).ToArray();
-            var selected = new[] { true, true, true, true, false, false, false, false };
+            var weights  = new[] { 1f, 1f, 0.5f, 0.5f, 0f, 0f, 0f, 0f };
             var chain    = new int[8][];
             for (int i = 0; i < 8; i++)
                 chain[i] = i < 5 ? new[] { Mathf.Max(i - 1, 0), Mathf.Min(i + 1, 4) } : new[] { 5 };
@@ -139,28 +169,34 @@ namespace OutlineSmoothNormalsGenerator.Demo
                 for (int i = 0; i < 8; i++)
                 {
                     Check(Mathf.Abs(d[i].magnitude - 1f) < 1e-4f, what + " 后不是单位向量");
-                    if (!selected[i]) Check(d[i] == original[i], what + " 动了未选中的点");
+                    if (weights[i] == 0f) Check(d[i] == original[i], what + " 动了未选中的点");
                 }
             }
 
             var turn = Quaternion.Euler(30f, 50f, 70f);
-            Test("旋转", d => OutlineNormalOps.Rotate(d, original, selected, turn));
-            Test("设置", d => OutlineNormalOps.Set(d, selected, new Vector3(0f, 5f, 0f)));
-            Test("设置零向量", d => OutlineNormalOps.Set(d, selected, Vector3.zero));
-            Test("平滑", d => OutlineNormalOps.Smooth(d, selected, chain, 0.5f));
-            Test("指向自身位置", d => OutlineNormalOps.Aim(d, selected, positions.ToArray(), positions[0], false, turn));
-            Test("翻转", d => OutlineNormalOps.Flip(d, selected));
+            var at   = positions.ToArray();
+            Test("旋转", d => OutlineNormalOps.Rotate(d, original, weights, turn));
+            Test("设置", d => OutlineNormalOps.Set(d, original, weights, new Vector3(0f, 5f, 0f)));
+            Test("设置零向量", d => OutlineNormalOps.Set(d, original, weights, Vector3.zero));
+            Test("平滑", d => OutlineNormalOps.Smooth(d, original, weights, chain, 0.5f));
+            Test("指向自身位置", d => OutlineNormalOps.Aim(d, original, weights, at, at[0], false, turn));
+            Test("翻转", d => OutlineNormalOps.Flip(d, original, weights));
 
+            var full = new[] { 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f };
             var work = (Vector3[])original.Clone();
-            OutlineNormalOps.Rotate(work, original, selected, turn);
-            OutlineNormalOps.Rotate(work, (Vector3[])work.Clone(), selected, Quaternion.Inverse(turn));
+            OutlineNormalOps.Rotate(work, original, full, turn);
+            OutlineNormalOps.Rotate(work, (Vector3[])work.Clone(), full, Quaternion.Inverse(turn));
             for (int i = 0; i < 8; i++) Check((work[i] - original[i]).magnitude < 1e-4f, "旋转再反转应还原");
 
-            OutlineNormalOps.Aim(work, selected, positions.ToArray(), Vector3.zero, true, Quaternion.identity);
+            OutlineNormalOps.Rotate(work, original, weights, turn);
+            float whole = Vector3.Angle(work[0], original[0]);
+            Check(Mathf.Abs(Vector3.Angle(work[0], turn * original[0])) < 0.1f && whole > 1f, "权重 1 应转满");
+            Check(Vector3.Angle(work[2], turn * original[2]) > 1f && Vector3.Angle(work[2], original[2]) > 1f, "权重 0.5 应只转一部分");
+
+            OutlineNormalOps.Aim(work, original, full, at, Vector3.zero, true, Quaternion.identity);
             for (int i = 0; i < 8; i++) Check((work[i] - original[i]).magnitude < 1e-4f, "从中心散开应等于对角线方向");
 
-            Check(OutlineNormalOps.Average(original, new[] { true, true, true, true, true, true, true, true }) == Vector3.zero,
-                  "互相抵消的平均应返回零向量");
+            Check(OutlineNormalOps.Average(original, full) == Vector3.zero, "互相抵消的平均应返回零向量");
 
             var linked = new bool[8];
             linked[0] = true;
@@ -182,13 +218,133 @@ namespace OutlineSmoothNormalsGenerator.Demo
             Check(weights[6] == 0f, "半径外应为 0");
 
             var strength = StorageWriter.FullStrength(11);
-            for (int i = 0; i < 20; i++) OutlineNormalOps.PaintStrength(strength, weights, 0f, 0.5f);
+            for (int i = 0; i < 20; i++) OutlineNormalOps.PaintValues(strength, weights, 0f, 0.5f);
             Check(strength[0] == 0f && strength[2] == 0f, "反复涂抹应到达真正的 0");
             Check(strength[6] == 1f, "半径外不应改变");
 
-            OutlineNormalOps.SmoothStrength(strength, OutlineNormalOps.BrushWeights(line, Vector3.zero, 9f, 0.9f), neighbors, 1f);
+            OutlineNormalOps.SmoothValues(strength, OutlineNormalOps.BrushWeights(line, Vector3.zero, 9f, 0.9f), neighbors, 1f);
             foreach (float s in strength) Check(s >= 0f && s <= 1f, "平滑后越界");
             Check(strength[0] == 0f && strength[10] == 1f, "平坦处平滑后不应改变");
+        }
+
+        /// <summary>衰减：沿表面逐渐减弱，断开的部分再近也不受影响。</summary>
+        private static void FalloffWeights()
+        {
+            // 0–4 连成一条直线，5 紧挨着 0 但不相连。
+            var positions = new[] { Vector3.zero, Vector3.right, Vector3.right * 2, Vector3.right * 3, Vector3.right * 4, Vector3.up * 0.01f };
+            var neighbors = new[] { new[] { 1 }, new[] { 0, 2 }, new[] { 1, 3 }, new[] { 2, 4 }, new[] { 3 }, new int[0] };
+            var w = OutlineNormalOps.Falloff(new[] { true, false, false, false, false, false }, positions, neighbors, 2.5f);
+            Check(w[0] == 1f && w[1] < 1f && w[1] > w[2] && w[2] > 0f, "衰减应由近到远减弱");
+            Check(w[3] == 0f && w[4] == 0f, "范围外应为 0");
+            Check(w[5] == 0f, "不相连的点不应受影响");
+        }
+
+        /// <summary>对称：配对正确、中线点留在面内、两侧结果严格镜像、偏离原点的模型也能识别。</summary>
+        private static void Mirroring()
+        {
+            foreach (float shift in new[] { 0f, 7f })
+            {
+                // 三对左右对称的点、一个中线上的点、一个没有对应点的孤点。
+                var positions = new[]
+                {
+                    new Vector3(1, 0, 0), new Vector3(-1, 0, 0), new Vector3(1, 1, 0), new Vector3(-1, 1, 0),
+                    new Vector3(2, 0, 1), new Vector3(-2, 0, 1), new Vector3(0, 1, 0), new Vector3(0.7f, 0.5f, 0.3f),
+                };
+                for (int i = 0; i < positions.Length; i++) positions[i].x += shift;
+                var bounds = GeometryUtility.CalculateBounds(positions, Matrix4x4.identity);
+                var mirror = OutlineMirror.Build(positions, bounds, 0);
+                Check(mirror.Map[0] == 1 && mirror.Map[1] == 0 && mirror.Map[4] == 5, "对称配对不对");
+                Check(mirror.Map[6] == 6 && mirror.Map[7] == -1, "中线点应对应自己，孤点没有对应");
+                Check(Mathf.Approximately(mirror.MatchRate, 7f / 8f), "匹配率不对");
+
+                // 两侧都选中一部分，重心在 + 侧：以 + 侧为准。
+                mirror.Split(new[] { 1f, 0f, 1f, 1f, 1f, 0f, 1f, 1f }, out var main, out var mirrored);
+                Check(main[0] == 1f && main[1] == 0f && main[3] == 0f && mirrored[1] == 1f && mirrored[3] == 1f, "权重拆分不对");
+                Check(main[7] == 1f && mirrored[7] == 0f && main[6] == 1f, "孤点与中线点应照原样操作");
+
+                var toWorld = Quaternion.Euler(20f, 40f, 60f);   // 方向存在另一个空间里
+                var toLocal = Quaternion.Inverse(toWorld);
+                var from    = new Vector3[8];
+                for (int i = 0; i < 8; i++) from[i] = toLocal * new Vector3(positions[i].x - shift, 0.4f, 1f).normalized;
+                var d    = (Vector3[])from.Clone();
+                var turn = Quaternion.Euler(15f, 35f, -25f);
+                OutlineNormalOps.Rotate(d, from, main, toLocal * turn * toWorld);
+                OutlineNormalOps.Rotate(d, from, mirrored, toLocal * mirror.Reflect(turn) * toWorld);
+                mirror.KeepOnPlane(d, main, toWorld);
+                for (int p = 0; p < 7; p++)
+                    Check((mirror.Reflect(toWorld * d[p]) - toWorld * d[mirror.Map[p]]).magnitude < 1e-4f, $"点 {p} 两侧不是镜像");
+                Check((d[0] - from[0]).magnitude > 0.1f, "应确实转动了");
+
+                var strength = new[] { 0.2f, 1f, 0.3f, 1f, 0.4f, 1f, 0.5f, 0.6f };
+                mirror.CopySide(strength, true, v => v);
+                Check(strength[1] == 0.2f && strength[3] == 0.3f && strength[5] == 0.4f && strength[6] == 0.5f, "整侧镜像不对");
+            }
+        }
+
+        /// <summary>
+        /// 双面重合的面片：正反法线抵消，同一个点上各顶点的计算结果相反。手动编辑套回时，
+        /// 这些顶点仍须是同一个方向，否则描边会在那里裂开。
+        /// </summary>
+        private static void DoubleSidedEdits()
+        {
+            var mesh = new Mesh { name = "DoubleSided" };
+            try
+            {
+                var quad = new[] { Vector3.zero, Vector3.up, new Vector3(1, 1, 0), Vector3.right };
+                var vertices = new List<Vector3>(quad);
+                vertices.AddRange(quad);
+                mesh.SetVertices(vertices);
+                mesh.SetNormals(new List<Vector3> { Vector3.back, Vector3.back, Vector3.back, Vector3.back,
+                                                    Vector3.forward, Vector3.forward, Vector3.forward, Vector3.forward });
+                mesh.SetTriangles(new[] { 0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6 }, 0);
+
+                var calculated = OutlineSmoothNormalsCalculator.Calculate(mesh);
+                Check(calculated[0] == -calculated[4], "前提：正反两面的计算结果应相反");
+
+                // 编辑集不对外公开，经工具的「取出 → 套回」走一遍。
+                var type   = typeof(StorageWriter).Assembly.GetType("OutlineSmoothNormalsGenerator.OutlineEditSet");
+                var config = Activator.CreateInstance(type.Assembly.GetType("OutlineSmoothNormalsGenerator.OutlineBakeConfig"));
+                config.GetType().GetField("Mode").SetValue(config, Mode.TangentSpace);
+                config.GetType().GetField("MergeTolerance").SetValue(config, OutlineSmoothNormalsCalculator.DefaultMergeTolerance);
+
+                StorageWriter.WriteToTangent(mesh, calculated);
+                var untouched = type.GetMethod("Extract").Invoke(null, new[] { mesh, config, true });
+                Check((int)type.GetProperty("EditedCount").GetValue(untouched) == 0, "没改过的双面重合点不应算作手动编辑");
+
+                StorageWriter.WriteToTangent(mesh, Array.ConvertAll(calculated, _ => new Vector3(1, 2, 3).normalized));
+                var set    = type.GetMethod("Extract").Invoke(null, new[] { mesh, config, true });
+                var result = type.GetMethod("ApplyTo").Invoke(set, new object[] { mesh, calculated, OutlineSmoothNormalsCalculator.DefaultMergeTolerance });
+                foreach (var d in (Vector3[])result.GetType().GetField("Directions").GetValue(result))
+                    Check(Vector3.Angle(d, new Vector3(1, 2, 3)) < 0.1f, "双面重合处套回后方向不一致：" + d);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(mesh); }
+        }
+
+        /// <summary>遮罩贴图：画出来再按 Shader 的方式采样回去，与原值一致；边界处不混进底色。</summary>
+        private static void MaskTexture()
+        {
+            const int size = 64;
+            const string path = "Assets/_NormalEditSelfCheck.png";
+            // 两个分开的方块：一块从 0 渐变到 1，一块恒为 0。
+            var uv = new[]
+            {
+                new Vector2(0.1f, 0.1f), new Vector2(0.4f, 0.1f), new Vector2(0.4f, 0.4f), new Vector2(0.1f, 0.4f),
+                new Vector2(0.6f, 0.6f), new Vector2(0.9f, 0.6f), new Vector2(0.9f, 0.9f), new Vector2(0.6f, 0.9f),
+            };
+            var triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+            var strength  = new[] { 0f, 1f, 1f, 0f, 0f, 0f, 0f, 0f };
+            try
+            {
+                var pixels = OutlineStrengthTexture.Rasterize(uv, triangles, strength, size);
+                Check(pixels[0] == 1f, "没画到的地方应为满宽");
+                var texture = OutlineStrengthTexture.Save(pixels, size, path);
+                var back    = OutlineStrengthTexture.Sample(texture, uv);
+                for (int i = 0; i < uv.Length; i++)
+                    Check(Mathf.Abs(back[i] - strength[i]) < 0.06f, $"贴图往返：[{i}] 期望 {strength[i]}，实际 {back[i]}");
+                float middle = OutlineStrengthTexture.Sample(texture, new[] { new Vector2(0.25f, 0.25f) })[0];
+                Check(Mathf.Abs(middle - 0.5f) < 0.02f, $"中间值应为 0.5（没有做 sRGB 换算），实际 {middle}");
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
         }
 
         // ─────────────────────────────────────────────────────────────

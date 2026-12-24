@@ -64,6 +64,17 @@
 //        [NoScaleOffset]
 //        _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
 //
+//  4) 可选：启用逐顶点的深度偏移（隐藏内部线、保留外轮廓）。
+//     位置与上一步相同，OUTLINE Pass 里写即可：
+//
+//        #define OSN_OUTLINE_DEPTH_OFFSET
+//
+//     并在 Properties 里再加两个属性（最大距离是世界单位）：
+//
+//        [Enum(Off, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4)]
+//        _OutlineDepthSrc ("Outline Depth Source", Float) = 0
+//        _OutlineDepthOffset ("Outline Depth Offset", Range(0, 1)) = 0.1
+//
 //  ⚠ include 顺序不能变：OutlineSmoothNormals.hlsl 要在属性声明之前
 //    （声明用到了它里面的宏），OutlinePassBuiltIn.hlsl 要在其之后
 //    （模板里的顶点着色器要用到这些 uniform）。顺序错了就是编译错误。

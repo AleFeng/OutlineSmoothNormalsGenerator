@@ -8,9 +8,16 @@ namespace OutlineSmoothNormalsGenerator
     [Overlay(typeof(SceneView), "outline-normal-edit", "Outline Normal Edit", true)]
     internal sealed class OutlineNormalEditOverlay : IMGUIOverlay, ITransientOverlay
     {
-        private const float PanelWidth = 280f;
+        private const float PanelWidth     = 280f;
+        private const float ScrollbarWidth = 16f;
+
+        private const float ExitHeight     = 46f;   // 「应用 / 退出」一行，含上下边距
+
+        private Vector2 _scroll;
+        private float   _contentHeight, _top;   // 上一次绘制时内容区的实际高度、面板内容在视图里的起点
 
         private static readonly int PropOutlineWidth = Shader.PropertyToID("_OutlineWidth");
+        private static readonly int PropDepthOffset  = Shader.PropertyToID("_OutlineDepthOffset");
 
         public bool visible => OutlineNormalEditStage.Current;
 
@@ -22,27 +29,54 @@ namespace OutlineSmoothNormalsGenerator
 
             float prevLabelWidth = EditorGUIUtility.labelWidth;
             EditorGUIUtility.labelWidth = 116f;
+
+            // Scene 视图较矮时内容区改为滚动；「应用 / 退出」留在外面，始终看得见。
+            // 至少留半个视图高：面板停靠在底部时，变矮会让起点下移，只按起点算会越缩越小。
+            float viewHeight = containerWindow.position.height;
+            float available = Mathf.Max(viewHeight - _top - ExitHeight, viewHeight * 0.5f);
+            bool  scrolling = _contentHeight > available;
+            if (scrolling)
+                _scroll = EditorGUILayout.BeginScrollView(_scroll, GUILayout.Width(PanelWidth + ScrollbarWidth),
+                                                          GUILayout.Height(available));
             EditorGUILayout.BeginVertical(GUILayout.Width(PanelWidth));
 
             if (!stage.StartedFromMesh)
                 EditorGUILayout.HelpBox(LocNormalEdit.StartedFromCalculation, MessageType.Info);
             EditorGUILayout.BeginHorizontal();
-            if (OutlineEditorGUI.DrawSegmentChip(LocNormalEdit.ModeDirection, !stage.Tool.StrengthMode, 24f))
-                stage.Tool.StrengthMode = false;
-            if (OutlineEditorGUI.DrawSegmentChip(LocNormalEdit.ModeStrength, stage.Tool.StrengthMode, 24f))
-                stage.Tool.StrengthMode = true;
+            DrawModeChip(stage.Tool, LocNormalEdit.ModeDirection, OutlineEditMode.Direction);
+            DrawModeChip(stage.Tool, LocNormalEdit.ModeStrength,  OutlineEditMode.Strength);
+            DrawModeChip(stage.Tool, LocNormalEdit.ModeDepth,     OutlineEditMode.Depth);
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(4);
 
-            if (stage.Tool.StrengthMode) DrawStrength(stage);
-            else                         DrawDirection(stage);
+            if (stage.Tool.Mode == OutlineEditMode.Direction) DrawDirection(stage);
+            else                                              DrawBrush(stage);
+            GUILayout.Space(6);
+            DrawSymmetry(stage.Tool);
             GUILayout.Space(6);
             DrawDisplay(stage);
-            GUILayout.Space(6);
-            DrawExit(stage);
 
             EditorGUILayout.EndVertical();
+            float contentHeight = GUILayoutUtility.GetLastRect().height;
+            if (scrolling) EditorGUILayout.EndScrollView();
+
+            GUILayout.Space(6);
+            EditorGUILayout.BeginVertical(GUILayout.Width(PanelWidth));
+            DrawExit(stage);
+            EditorGUILayout.EndVertical();
             EditorGUIUtility.labelWidth = prevLabelWidth;
+
+            // 放在最后更新，下一轮才生效：Layout 与 Repaint 必须按同一组数值排版。
+            if (Event.current.type == EventType.Repaint)
+            {
+                _top           = GUIUtility.GUIToScreenPoint(Vector2.zero).y - containerWindow.position.y;
+                _contentHeight = contentHeight;
+            }
+        }
+
+        private static void DrawModeChip(OutlineNormalEditTool tool, string label, OutlineEditMode mode)
+        {
+            if (OutlineEditorGUI.DrawSegmentChip(label, tool.Mode == mode, 24f)) tool.Mode = mode;
         }
 
         private float _smoothAmount = 0.5f;
@@ -75,9 +109,16 @@ namespace OutlineSmoothNormalsGenerator
 
                 EditorGUILayout.BeginHorizontal();
                 _smoothAmount = EditorGUILayout.Slider(LocNormalEdit.FieldSmoothAmount, _smoothAmount, 0f, 1f);
-                Button(LocNormalEdit.BtnSmooth, LocNormalEdit.TipSmooth, () => tool.Smooth(_smoothAmount));
+                if (GUILayout.Button(new GUIContent(LocNormalEdit.BtnSmooth, LocNormalEdit.TipSmooth), GUILayout.ExpandWidth(false)))
+                    tool.Smooth(_smoothAmount);
                 EditorGUILayout.EndHorizontal();
             }
+
+            tool.Falloff = EditorGUILayout.Toggle(
+                new GUIContent(LocNormalEdit.ToggleFalloff, LocNormalEdit.TipFalloff), tool.Falloff);
+            if (tool.Falloff)
+                tool.FalloffRadius = EditorGUILayout.Slider(LocNormalEdit.FieldFalloffRadius, tool.FalloffRadius,
+                                                            0f, tool.MaxFalloffRadius);
 
             EditorGUI.BeginChangeCheck();
             tool.AimEnabled = EditorGUILayout.Toggle(
@@ -93,30 +134,102 @@ namespace OutlineSmoothNormalsGenerator
                 }
         }
 
-        private static void DrawStrength(OutlineNormalEditStage stage)
+        private static void DrawBrush(OutlineNormalEditStage stage)
         {
-            if (!stage.CanEditStrength)
+            var  tool  = stage.Tool;
+            bool depth = tool.Mode == OutlineEditMode.Depth;
+            if (!tool.CanPaint)
             {
-                EditorGUILayout.HelpBox(LocNormalEdit.StrengthUnavailable, MessageType.Warning);
+                EditorGUILayout.HelpBox(depth ? LocNormalEdit.DepthUnavailable : LocNormalEdit.StrengthUnavailable,
+                                        MessageType.Warning);
                 return;
             }
 
-            var tool  = stage.Tool;
             var brush = tool.Brush;
             EditorGUI.BeginChangeCheck();
             brush.Target   = EditorGUILayout.Slider(
-                new GUIContent(LocNormalEdit.FieldTarget, LocNormalEdit.TipTarget), brush.Target, 0f, 1f);
+                new GUIContent(LocNormalEdit.FieldTarget, depth ? LocNormalEdit.TipDepthTarget : LocNormalEdit.TipTarget),
+                brush.Target, 0f, 1f);
             brush.Radius   = EditorGUILayout.Slider(LocNormalEdit.FieldRadius, brush.Radius, 0f, brush.MaxRadius);
             brush.Amount   = EditorGUILayout.Slider(LocNormalEdit.FieldAmount, brush.Amount, 0.01f, 1f);
             brush.Hardness = EditorGUILayout.Slider(LocNormalEdit.FieldHardness, brush.Hardness, 0f, 0.99f);
+            if (depth)
+                stage.OutlineMaterial.SetFloat(PropDepthOffset, EditorGUILayout.Slider(
+                    new GUIContent(LocNormalEdit.FieldDepthDistance, LocWindow.FieldDepthOffsetTooltip),
+                    stage.OutlineMaterial.GetFloat(PropDepthOffset), 0f, 1f));
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(tool.SelectedCount == 0))
-                Button(LocNormalEdit.BtnFillSelected, LocNormalEdit.TipFillSelected, () => tool.FillStrength(true));
-            Button(LocNormalEdit.BtnFillAll, LocNormalEdit.TipFillAll, () => tool.FillStrength(false));
+                Button(LocNormalEdit.BtnFillSelected, LocNormalEdit.TipFillSelected, () => tool.Fill(true));
+            Button(LocNormalEdit.BtnFillAll, LocNormalEdit.TipFillAll, () => tool.Fill(false));
             EditorGUILayout.EndHorizontal();
-            EditorGUILayout.HelpBox(LocNormalEdit.BrushHelp, MessageType.None);
+            EditorGUILayout.HelpBox(depth ? LocNormalEdit.DepthBrushHelp : LocNormalEdit.BrushHelp, MessageType.None);
+            if (!depth) DrawMask(stage);
+        }
+
+        private static readonly int[]    MaskSizes     = { 512, 1024, 2048, 4096 };
+        private static readonly string[] MaskSizeNames = { "512", "1024", "2048", "4096" };
+        private static int       _maskSize = 1024;
+        private static Texture2D _mask;
+
+        /// <summary>强弱与遮罩贴图互转。</summary>
+        private static void DrawMask(OutlineNormalEditStage stage)
+        {
+            using (new EditorGUI.DisabledScope(!stage.HasTextureUv))
+            {
+                EditorGUILayout.BeginHorizontal();
+                _maskSize = EditorGUILayout.IntPopup(LocNormalEdit.FieldMaskSize, _maskSize, MaskSizeNames, MaskSizes);
+                // 会弹出保存对话框，不能在绘制途中做。
+                Button(LocNormalEdit.BtnExportMask, LocNormalEdit.TipExportMask, () => EditorApplication.delayCall += () => ExportMask(stage));
+                EditorGUILayout.EndHorizontal();
+
+                EditorGUILayout.BeginHorizontal();
+                _mask = (Texture2D)EditorGUILayout.ObjectField(LocNormalEdit.FieldMask, _mask, typeof(Texture2D), false,
+                                                               GUILayout.Height(EditorGUIUtility.singleLineHeight));
+                using (new EditorGUI.DisabledScope(!_mask))
+                    Button(LocNormalEdit.BtnImportMask, LocNormalEdit.TipImportMask, () => stage.ImportStrength(_mask));
+                EditorGUILayout.EndHorizontal();
+            }
+            if (!stage.HasTextureUv)
+                EditorGUILayout.HelpBox(LocNormalEdit.MaskNoUv, MessageType.Info);
+        }
+
+        private static void ExportMask(OutlineNormalEditStage stage)
+        {
+            if (!stage) return;
+            string path = EditorUtility.SaveFilePanelInProject(LocNormalEdit.BtnExportMask, stage.MeshName + "_OutlineWidth",
+                                                               "png", LocNormalEdit.TipExportMask);
+            if (string.IsNullOrEmpty(path)) return;
+
+            int wrong = stage.ExportStrength(path, _maskSize, out _mask);
+            Debug.Log($"{LocLog.Prefix} {LocNormalEdit.LogMaskExported(path)}", _mask);
+            if (wrong > 0)
+                EditorUtility.DisplayDialog(LocNormalEdit.DialogMaskTitle,
+                                            LocNormalEdit.DialogMaskBody(wrong, stage.PointCount), LocWindow.BtnOk);
+        }
+
+        private static readonly string[] AxisNames = { "X", "Y", "Z" };
+
+        private static void DrawSymmetry(OutlineNormalEditTool tool)
+        {
+            EditorGUILayout.BeginHorizontal();
+            tool.Symmetry = EditorGUILayout.Toggle(
+                new GUIContent(LocNormalEdit.ToggleSymmetry, LocNormalEdit.TipSymmetry), tool.Symmetry);
+            using (new EditorGUI.DisabledScope(!tool.Symmetry))
+                tool.SymmetryAxis = GUILayout.Toolbar(tool.SymmetryAxis, AxisNames, EditorStyles.miniButton);
+            EditorGUILayout.EndHorizontal();
+            if (!tool.Symmetry) return;
+
+            float rate = tool.Mirror.MatchRate;
+            if (rate < 0.9f)
+                EditorGUILayout.HelpBox(LocNormalEdit.SymmetryPartial(Mathf.FloorToInt(rate * 100f)), MessageType.Warning);
+
+            string axis = AxisNames[tool.SymmetryAxis];
+            EditorGUILayout.BeginHorizontal();
+            Button(LocNormalEdit.BtnMirrorSide(axis, true), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(true));
+            Button(LocNormalEdit.BtnMirrorSide(axis, false), LocNormalEdit.TipMirrorSide, () => tool.MirrorSide(false));
+            EditorGUILayout.EndHorizontal();
         }
 
         private static void Button(string label, string tooltip, System.Action action)

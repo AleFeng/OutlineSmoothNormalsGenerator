@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using static OutlineSmoothNormalsGenerator.OutlineMeshSession;
 
 namespace OutlineSmoothNormalsGenerator
 {
@@ -118,7 +119,9 @@ namespace OutlineSmoothNormalsGenerator
             ApplyLocale();
 
             Selection.selectionChanged += OnSelectionChanged;
-            OnSelectionChanged();
+            ModelsReimported           += OnModelsReimported;
+            if (_targetMesh) AfterTargetMeshChanged();   // 重新编译后接着处理原来的目标
+            else             OnSelectionChanged();
             SetupPreviewRenderer();
         }
 
@@ -126,6 +129,7 @@ namespace OutlineSmoothNormalsGenerator
         {
             OutlineLocale.Changed -= OnLocaleChanged;
             Selection.selectionChanged -= OnSelectionChanged;
+            ModelsReimported           -= OnModelsReimported;
             TearDownSceneOverlay();
             TearDownPreviewRenderer();
         }
@@ -280,13 +284,15 @@ namespace OutlineSmoothNormalsGenerator
                                         // 生成 / 保存作用于【勾选集合】SelectedMeshes()，未必只有它。
         private Component _targetOwner; // 焦点网格所属的组件（MeshFilter / SkinnedMeshRenderer）；
                                         // 仅【场景对象】非空，用于另存后回填，资产直选时为 null
-        private readonly List<MeshEntry> _meshEntries = new List<MeshEntry>();
+        private List<MeshEntry> _meshEntries = new List<MeshEntry>();   // 不能 readonly，否则重新编译后丢失
         private int _meshIndex;           // 焦点网格：右侧网格信息 / 通道状态 / 预览显示它
         private Vector2 _meshListScroll;  // 多网格复选列表的滚动位置
 
         /// <summary>从一个来源里发现的一条网格候选。</summary>
         // 用 class 而非 struct：列表里要就地翻转 Selected 复选状态，
         // struct 装在 List 里改字段得整条替换，class 直接改即可。
+        // Serializable：重新编译脚本后列表、勾选与焦点都还在。
+        [System.Serializable]
         private class MeshEntry
         {
             public Mesh Mesh;
@@ -307,7 +313,7 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>勾选集合里是否有未保存的网格。</summary>
         private bool AnyCheckedDirty() =>
-            _meshEntries.Any(e => e.Selected && e.Mesh && _dirtyMeshes.Contains(e.Mesh));
+            _meshEntries.Any(e => e.Selected && e.Mesh && IsDirty(e.Mesh));
 
         /// <summary>全选 / 清空。</summary>
         private void SetAllSelected(bool value)
@@ -455,6 +461,15 @@ namespace OutlineSmoothNormalsGenerator
             foreach (var e in _meshEntries)
                 if (e.Mesh) e.Selected = true;
 
+            // 已知这些网格是按什么设置写的，就沿用：否则重启后界面回到默认值，再生成、再保存时
+            // 会漏掉存在别处的强弱、深度偏移与手动方向。
+            foreach (var e in _meshEntries)
+                if (e.Mesh && ConfigOf(e.Mesh) is OutlineBakeConfig config)
+                {
+                    AdoptConfig(config);
+                    break;
+                }
+
             SelectMeshEntry(0);
             FramePreviewToChecked();   // 新来源加载后把相机兜住全部勾选项
             return true;
@@ -561,6 +576,9 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>当前强弱通道在焦点网格上还没画过：Shader 会读到 128，描边细一半。</summary>
         private bool _strengthUnpainted;
+
+        /// <summary>所选深度偏移通道从没画过（同上），直接使用会让描边被推远一半。</summary>
+        private bool _depthUnpainted;
 
         // ─────────────────────────────────────────────────────────────
         //  网格数据缓存
@@ -746,7 +764,7 @@ namespace OutlineSmoothNormalsGenerator
                 _vertexColorState = ChannelState.Empty;
                 _tangentState     = ChannelState.Empty;
                 for (int i = 0; i < UvChannelCount; i++) _uvStates[i] = ChannelState.Empty;
-                _tangentHasStrength = _strengthUnpainted = false;
+                _tangentHasStrength = _strengthUnpainted = _depthUnpainted = false;
                 _healthReport = null;
                 return;
             }
@@ -776,8 +794,11 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         private void RefreshStrengthState()
-            => _strengthUnpainted = _targetMesh && _strengthChannel != StrengthChannel.WithNormal &&
-                                    StorageWriter.IsStrengthUnpainted(_targetMesh, _strengthChannel);
+        {
+            _strengthUnpainted = _targetMesh && _strengthChannel != StrengthChannel.WithNormal &&
+                                 StorageWriter.IsStrengthUnpainted(_targetMesh, _strengthChannel);
+            _depthUnpainted    = _targetMesh && StorageWriter.IsDepthUnpainted(_targetMesh, _depthChannel);
+        }
 
         /// <summary>
         /// 只重算健康检查报告。它的判据同时依赖存储模式与存储空间（切线空间的基校验
@@ -941,15 +962,6 @@ namespace OutlineSmoothNormalsGenerator
         private enum SaveState { Clean, NeedSave, Saved }
         private SaveState _saveState = SaveState.Clean;
 
-        /// <summary>
-        /// 记录哪些网格被改过但还没保存。保存状态必须跟着【网格】走而不是
-        /// 只保留一个全局状态 —— 否则切换选中对象时警告会被静默清掉，
-        /// 用户会以为改动已经落盘。
-        ///
-        /// 用 static：最大化 Scene 视图会销毁并重建停靠的窗口，记录不能跟着窗口一起没了。
-        /// </summary>
-        private static readonly HashSet<Mesh> _dirtyMeshes = new HashSet<Mesh>();
-
         // ─────────────────────────────────────────────────────────────
         //  会话级快照
         // ─────────────────────────────────────────────────────────────
@@ -982,7 +994,10 @@ namespace OutlineSmoothNormalsGenerator
             public int[] UvDims;
 
             /// <summary>当时的「手动改过」标记，随数据一起退回。</summary>
-            public HashSet<string> ManualEdits;
+            public string[] ManualEdits;
+
+            /// <summary>当时数据的写入设置，同上。</summary>
+            public OutlineBakeConfig? Config;
 
             /// <summary>抓快照时就已有未保存的改动。</summary>
             public bool WasDirty;
@@ -1006,8 +1021,9 @@ namespace OutlineSmoothNormalsGenerator
                 Tangents = mesh.tangents?.Clone() as Vector4[],
                 Uvs      = new List<Vector4>[UvChannelCount],
                 UvDims   = new int[UvChannelCount],
-                ManualEdits = new HashSet<string>(ManualEdits(mesh)),
-                WasDirty    = _dirtyMeshes.Contains(mesh),
+                ManualEdits = ManualEdits(mesh).ToArray(),
+                Config      = ConfigOf(mesh),
+                WasDirty    = IsDirty(mesh),
             };
             for (int i = 0; i < UvChannelCount; i++)
             {
@@ -1038,14 +1054,13 @@ namespace OutlineSmoothNormalsGenerator
                 for (int i = 0; i < UvChannelCount; i++)
                     RestoreUvChannel(mesh, i, snap.Uvs[i], snap.UvDims[i]);
                 ForgetStrengthAnswers(mesh);
-                _manualEdits[mesh] = snap.ManualEdits;
-                SyncManualEditLabels(mesh);
+                SetManualEdits(mesh, snap.ManualEdits);
+                SetConfig(mesh, snap.Config);
 
                 // 退回后的数据是否与磁盘一致：当时本就没保存，或之后保存过（磁盘上是更新的
                 // 版本），都仍需保存。一律当成「已保存」会让改动悄悄丢掉。
                 EditorUtility.SetDirty(mesh);
-                if (snap.WasDirty || !_dirtyMeshes.Contains(mesh)) _dirtyMeshes.Add(mesh);
-                else _dirtyMeshes.Remove(mesh);
+                OutlineMeshSession.SetDirty(mesh, snap.WasDirty || !IsDirty(mesh));
                 n++;
             }
 
@@ -1112,64 +1127,26 @@ namespace OutlineSmoothNormalsGenerator
             }
         }
 
-        // ─────────────────────────────────────────────────────────────
-        //  「手动改过方向」标记
-        // ─────────────────────────────────────────────────────────────
-        /// <summary>
-        /// 手动改过方向的存储位置（见 <see cref="DirectionKey"/>），重新生成会覆盖它们时要先提醒。
-        ///
-        /// 独立 .asset 的标记随时同步成资产标签（存于 .meta）：网格可能由 Ctrl+S 等途径落盘，
-        /// 不能等到点本工具的「保存」才写。重启 Unity、换人打开后仍会提醒。
-        /// </summary>
-        private static readonly Dictionary<Mesh, HashSet<string>> _manualEdits = new Dictionary<Mesh, HashSet<string>>();
-
-        private const string ManualEditLabelPrefix = "OSN-Edited-";
-
-        private static HashSet<string> ManualEdits(Mesh mesh)
+        /// <summary>界面上当前的存储设置。</summary>
+        private OutlineBakeConfig CurrentConfig => new OutlineBakeConfig
         {
-            if (_manualEdits.TryGetValue(mesh, out var keys)) return keys;
+            Mode = _storageMode, VcChannel = _vcChannel, UvChannel = _uvChannel, Space = _normalSpace,
+            Strength = _strengthChannel, Depth = _depthChannel, MergeTolerance = _mergeTolerance,
+        };
 
-            keys = new HashSet<string>();
-            if (GetWritability(mesh, out _) == MeshWritability.Writable)
-                foreach (string label in AssetDatabase.GetLabels(mesh))
-                    if (TryParseEditLabel(mesh, label, out string key)) keys.Add(key);
-            return _manualEdits[mesh] = keys;
-        }
-
-        /// <summary>改了标记之后调用。只写独立 .asset：模型文件里的网格反正存不下来。</summary>
-        private static void SyncManualEditLabels(Mesh mesh)
+        private void AdoptConfig(OutlineBakeConfig config)
         {
-            if (GetWritability(mesh, out _) != MeshWritability.Writable) return;
-            var labels = AssetDatabase.GetLabels(mesh);
-            var next   = labels.Where(l => !TryParseEditLabel(mesh, l, out _))
-                               .Concat(ManualEdits(mesh).Select(k => ManualEditLabelPrefix + k + EditLabelSuffix(mesh)))
-                               .ToArray();
-            if (!next.OrderBy(l => l).SequenceEqual(labels.OrderBy(l => l))) AssetDatabase.SetLabels(mesh, next);
-        }
-
-        /// <summary>标签属于整个资产文件；一个文件里存了多个网格时，用后缀区分是哪一个的。</summary>
-        private static string EditLabelSuffix(Mesh mesh)
-            => !AssetDatabase.IsMainAsset(mesh) &&
-               AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh, out _, out long id) ? $".{id}" : "";
-
-        private static bool TryParseEditLabel(Mesh mesh, string label, out string key)
-        {
-            key = null;
-            if (!label.StartsWith(ManualEditLabelPrefix)) return false;
-            string body = label.Substring(ManualEditLabelPrefix.Length);
-            int    dot  = body.IndexOf('.');
-            if ((dot < 0 ? "" : body.Substring(dot)) != EditLabelSuffix(mesh)) return false;
-            key = dot < 0 ? body : body.Substring(0, dot);
-            return true;
+            _storageMode     = config.Mode;
+            _vcChannel       = config.VcChannel;
+            _uvChannel       = config.UvChannel;
+            _normalSpace     = config.Space;
+            _strengthChannel = config.Strength;
+            _depthChannel    = config.Depth;
+            _mergeTolerance  = config.MergeTolerance;
         }
 
         /// <summary>方向的存储位置，如 BA / Tangent / UV1。</summary>
-        private string DirectionKey() => _storageMode switch
-        {
-            StorageMode.VertexColor  => _vcChannel.ToString(),
-            StorageMode.TangentSpace => "Tangent",
-            _                        => $"UV{_uvChannel}",
-        };
+        private string DirectionKey() => CurrentConfig.DirectionKey;
 
         /// <summary>按当前设置写入方向会覆盖哪些位置。相邻的顶点色通道对共用一个通道，也算覆盖。</summary>
         private IEnumerable<string> OverwrittenKeys()
@@ -1177,46 +1154,6 @@ namespace OutlineSmoothNormalsGenerator
             if (_storageMode != StorageMode.VertexColor) return new[] { DirectionKey() };
             return ((VertexColorChannel[])System.Enum.GetValues(typeof(VertexColorChannel)))
                 .Where(pair => Mathf.Abs(pair - _vcChannel) <= 1).Select(pair => pair.ToString());
-        }
-
-        // ─────────────────────────────────────────────────────────────
-        //  网格可写性
-        // ─────────────────────────────────────────────────────────────
-        private enum MeshWritability
-        {
-            /// <summary>独立 .asset，写入后可以真正保存。</summary>
-            Writable,
-            /// <summary>由模型导入器（.fbx 等）生成的子资产：写入不会持久化。</summary>
-            ImportedSubAsset,
-            /// <summary>Unity 内置资源（Cube/Sphere 等），只读。</summary>
-            BuiltIn,
-            /// <summary>运行时生成、尚未存盘的网格。</summary>
-            NotAnAsset,
-        }
-
-        /// <summary>
-        /// 判断网格能否真正被保存。
-        ///
-        /// ⚠ 关键点：对 .fbx 里的网格，AssetDatabase.GetAssetPath 会返回一个
-        ///   【非空】路径，但那是不可变的导入子资产 —— SaveAssetIfDirty 对它
-        ///   是空操作，数据会在下次重导入时被源文件重新生成而丢失。
-        ///   仅凭路径非空就报告「保存成功」，正是此前谎报的根源。
-        /// </summary>
-        private static MeshWritability GetWritability(Mesh mesh, out string path)
-        {
-            path = AssetDatabase.GetAssetPath(mesh);
-
-            if (string.IsNullOrEmpty(path))
-                return MeshWritability.NotAnAsset;
-
-            // 内置资源位于 Library/unity default resources 之类，不在 Assets/ 下。
-            if (!path.StartsWith("Assets/"))
-                return MeshWritability.BuiltIn;
-
-            if (AssetImporter.GetAtPath(path) is ModelImporter)
-                return MeshWritability.ImportedSubAsset;
-
-            return MeshWritability.Writable;
         }
 
         /// <summary>
@@ -1228,7 +1165,7 @@ namespace OutlineSmoothNormalsGenerator
         {
             if (_targetMesh)
             {
-                _dirtyMeshes.Add(_targetMesh);
+                OutlineMeshSession.SetDirty(_targetMesh, true);
                 var entry = _meshEntries.FirstOrDefault(e => e.Mesh == _targetMesh);
                 if (entry != null) entry.Selected = true;
             }
@@ -1246,7 +1183,7 @@ namespace OutlineSmoothNormalsGenerator
             var blocked = new List<Mesh>();
             foreach (var mesh in checkedMeshes)
             {
-                if (!_dirtyMeshes.Contains(mesh)) continue;   // 只保存有改动的
+                if (!IsDirty(mesh)) continue;   // 只保存有改动的
 
                 if (GetWritability(mesh, out string path) != MeshWritability.Writable)
                 {
@@ -1255,7 +1192,7 @@ namespace OutlineSmoothNormalsGenerator
                 }
 
                 AssetDatabase.SaveAssetIfDirty(mesh);
-                _dirtyMeshes.Remove(mesh);
+                OutlineMeshSession.SetDirty(mesh, false);
                 saved.Add(path);
             }
 
@@ -1279,8 +1216,124 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         /// <summary>
+        /// 把勾选的模型网格保存到模型旁的编辑文件，再重新导入模型。
+        ///
+        /// 重新导入会把【整个模型】还原成编辑文件里记的样子，所以同一个模型里没勾选、但也有未保存
+        /// 改动的网格要一并存，否则那些改动会在这一步丢掉。
+        /// </summary>
+        private void SaveToEditFiles()
+        {
+            var models = SelectedMeshes().Where(IsUnsavedModelMesh).Select(AssetDatabase.GetAssetPath).Distinct().ToList();
+            foreach (string model in models)
+            {
+                var all   = AssetDatabase.LoadAllAssetsAtPath(model).OfType<Mesh>().ToList();
+                var dirty = all.Where(IsDirty).ToList();
+
+                var shared = dirty.Select(m => m.name).Where(n => all.Count(m => m.name == n) > 1).Distinct().ToList();
+                if (shared.Count > 0)
+                {
+                    EditorUtility.DisplayDialog(LocEditFile.DialogCannotSaveTitle,
+                        LocEditFile.DialogDuplicateNamesBody(Path.GetFileName(model), string.Join(", ", shared)), LocWindow.BtnOk);
+                    continue;
+                }
+
+                string path = OutlineEditFile.PathFor(model);
+                var    file = OutlineEditFile.Load(model);
+                if (file == null ? File.Exists(path) : file.IsDamaged)
+                {
+                    EditorUtility.DisplayDialog(LocEditFile.DialogCannotSaveTitle,
+                        LocEditFile.DialogUnreadableBody(path), LocWindow.BtnOk);
+                    continue;
+                }
+                bool existed = file != null;
+                file ??= new OutlineEditFile();
+
+                string error = null;
+                foreach (var mesh in dirty)
+                {
+                    // 没有写入设置 = 平滑法线已被清除，记录也随之移除。
+                    if (!(ConfigOf(mesh) is OutlineBakeConfig config))
+                    {
+                        file.Remove(mesh.name);
+                        continue;
+                    }
+                    config = KeepRecordedChannels(config, file.Find(mesh.name));
+                    var edits = OutlineEditSet.Extract(mesh, config, ManualEdits(mesh).Contains(config.DirectionKey));
+                    if (edits == null) error = LocEditFile.DialogUndecodableBody(mesh.name);
+                    else file.Set(new OutlineEditFile.Record { mesh = mesh.name, config = config, edits = edits });
+                }
+                if (file.IsEmpty && !existed) error ??= LocEditFile.DialogNothingToSaveBody;
+
+                // 写不进去（如版本管理下只读）时不能清掉「未保存」，否则改动会在下次导入时悄悄丢失。
+                if (error == null)
+                    try
+                    {
+                        if (file.IsEmpty) AssetDatabase.DeleteAsset(path);
+                        else              file.Save(model);
+                    }
+                    catch (System.Exception e) when (e is IOException || e is System.UnauthorizedAccessException)
+                    {
+                        error = LocEditFile.DialogWriteFailedBody(path, e.Message);
+                    }
+                if (error != null)
+                {
+                    EditorUtility.DisplayDialog(LocEditFile.DialogCannotSaveTitle, error, LocWindow.BtnOk);
+                    continue;
+                }
+
+                foreach (var mesh in dirty) OutlineMeshSession.SetDirty(mesh, false);
+                Debug.Log($"{LocLog.Prefix} " + (file.IsEmpty
+                    ? LocEditFile.LogEmptied(path) : LocEditFile.LogSaved(path, dirty.Count)));
+
+                // 放在同一批里导入，模型只重新导入一次。
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    if (!file.IsEmpty) AssetDatabase.ImportAsset(path);
+                    AssetDatabase.ImportAsset(model, ImportAssetOptions.ForceUpdate);
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
+            }
+            _saveState = AnyCheckedDirty() ? SaveState.NeedSave : SaveState.Saved;
+            Repaint();
+        }
+
+        /// <summary>
+        /// 当前没选强弱或深度偏移通道，而编辑文件里有：数据还在网格的那个通道里，继续记录它。
+        /// 「不使用」只表示这次不画，不表示要删掉之前画好的。
+        /// </summary>
+        private static OutlineBakeConfig KeepRecordedChannels(OutlineBakeConfig config, OutlineEditFile.Record saved)
+        {
+            if (saved == null) return config;
+            bool Free(int channel) => channel > 0 && channel != (int)config.Strength && channel != (int)config.Depth &&
+                (config.Mode != StorageMode.VertexColor ||
+                 channel - 1 != (int)config.VcChannel && channel - 1 != (int)config.VcChannel + 1);
+
+            if (config.Depth == DepthChannel.Off && Free((int)saved.config.Depth)) config.Depth = saved.config.Depth;
+            if (config.Strength == StrengthChannel.WithNormal && config.Mode == StorageMode.VertexColor &&
+                Free((int)saved.config.Strength)) config.Strength = saved.config.Strength;
+            return config;
+        }
+
+        /// <summary>模型文件里的网格，且有未保存的改动 —— 可以存进编辑文件。</summary>
+        private static bool IsUnsavedModelMesh(Mesh mesh)
+            => IsDirty(mesh) && GetWritability(mesh, out _) == MeshWritability.ImportedSubAsset;
+
+        /// <summary>
+        /// 模型重新导入后，网格换了内容（顶点数都可能变了）：旧快照不能再还原，缓存也要重算。
+        /// </summary>
+        private void OnModelsReimported(ICollection<string> models)
+        {
+            foreach (var mesh in _snapshots.Keys.Where(m => !m || models.Contains(AssetDatabase.GetAssetPath(m))).ToList())
+                _snapshots.Remove(mesh);
+            if (_saveState != SaveState.Saved) _saveState = AnyCheckedDirty() ? SaveState.NeedSave : SaveState.Clean;
+            RefreshDataStatus();
+            Repaint();
+        }
+
+        /// <summary>
         /// 把所有【勾选】的网格复制成独立可写的 .asset，并（对场景对象）回填到组件上。
-        /// 这是不可写网格（FBX 子资产 / 内置资源）唯一能真正保存的路径。
+        /// 内置资源只有这一条路能真正保存；模型里的网格还可以用 <see cref="SaveToEditFiles"/>。
         ///   勾选 1 个：弹对话框让用户命名并保存到指定文件；
         ///   勾选多个：选一个工程内文件夹，按各自网格名批量生成（自动去重命名）。
         /// </summary>
@@ -1370,8 +1423,8 @@ namespace OutlineSmoothNormalsGenerator
             var copy = Instantiate(entry.Mesh);
             copy.name = Path.GetFileNameWithoutExtension(projectPath);
             AssetDatabase.CreateAsset(copy, projectPath);
-            _manualEdits[copy] = new HashSet<string>(ManualEdits(entry.Mesh));
-            SyncManualEditLabels(copy);
+            SetManualEdits(copy, ManualEdits(entry.Mesh));
+            SetConfig(copy, ConfigOf(entry.Mesh));
 
             // 记录【组件】的 Undo —— 这个是真的有效，不像 Undo.RecordObject 对网格
             // 顶点数据那样形同虚设。仅【场景对象】有可回填的组件；来自模型 / 预制体
@@ -1395,7 +1448,7 @@ namespace OutlineSmoothNormalsGenerator
 
             // 后续生成 / 保存都切到这份可写的副本上；原网格的快照 / 脏标记不再适用。
             _snapshots.Remove(entry.Mesh);
-            _dirtyMeshes.Remove(entry.Mesh);
+            OutlineMeshSession.SetDirty(entry.Mesh, false);
 
             var newEntry = new MeshEntry
             {
@@ -1450,6 +1503,11 @@ namespace OutlineSmoothNormalsGenerator
 
         private StrengthChannel _strengthChannel = StrengthChannel.WithNormal;
 
+        /// <summary>描边深度偏移存在哪个顶点色通道。取值必须与材质 _OutlineDepthSrc / OSN_DEPTH_* 一致。</summary>
+        public enum DepthChannel { Off, R, G, B, A }
+
+        private DepthChannel _depthChannel = DepthChannel.Off;
+
         /// <summary>
         /// 用户已答复过「沿用」的网格与存放位置，本次会话不再重复询问。该位置的内容一旦被
         /// 方向覆盖、清除或还原，答复随之作废（<see cref="ForgetStrengthAnswers"/>）。
@@ -1467,6 +1525,11 @@ namespace OutlineSmoothNormalsGenerator
             };
 
         private static string VcLocation(StrengthChannel channel) => $"Vertex Color {channel}";
+
+        /// <summary>
+        /// 深度偏移的存放位置。与强弱分开记：同一个通道先后用作两种用途时，之前的答复不能通用。
+        /// </summary>
+        private string DepthLocation() => $"Vertex Color {_depthChannel} (Depth)";
 
         private void ForgetStrengthAnswers(Mesh mesh) => _strengthConfirmed.RemoveWhere(k => k.mesh == mesh);
 
@@ -1500,32 +1563,72 @@ namespace OutlineSmoothNormalsGenerator
                 return;
             }
 
-            if (!ConfirmOverwriteEdits(ref targets, OverwrittenKeys(), LocNormalEdit.BtnOverwriteEdits)) return;
+            if (!ConfirmKeepEdits(targets, out var keepEdits)) return;
             if (!ConfirmStorageTargets(targets)) return;
             if (!ConfirmStrengthChannel(targets, out var resetStrength)) return;
+            if (!ConfirmDepthChannel(targets, out var resetDepth)) return;
 
-            GenerateSmoothNormals(targets, resetStrength);
+            GenerateSmoothNormals(targets, resetStrength, resetDepth, keepEdits);
         }
 
         /// <summary>
-        /// 会覆盖手动改过的方向时先提醒，可以全部覆盖、跳过这些网格或取消。
+        /// 重新生成会覆盖手动改过的方向时先问：保留、覆盖还是取消。
         /// </summary>
-        private static bool ConfirmOverwriteEdits(ref List<Mesh> targets, IEnumerable<string> overwritten, string okLabel)
+        private bool ConfirmKeepEdits(List<Mesh> targets, out HashSet<Mesh> keep)
         {
-            var edited = targets.Where(m => ManualEdits(m).Overlaps(overwritten)).ToList();
+            keep = new HashSet<Mesh>();
+            var edited = targets.Where(m => AtRisk(m, OverwrittenKeys()).Any()).ToList();
             if (edited.Count == 0) return true;
 
-            string body = LocNormalEdit.DialogOverwriteEditsBody(string.Join("\n", edited.Select(m => "· " + m.name)));
-            if (edited.Count == targets.Count)   // 没有其他网格可生成，「跳过」就等于取消
-                return EditorUtility.DisplayDialog(LocNormalEdit.DialogOverwriteEditsTitle, body,
-                                                   okLabel, LocWindow.BtnCancel);
-
-            // 0 = 覆盖，1 = 取消（关掉对话框也算），2 = 跳过
+            // 0 = 保留，1 = 取消（关掉对话框也算），2 = 覆盖
             int choice = EditorUtility.DisplayDialogComplex(
-                LocNormalEdit.DialogOverwriteEditsTitle, body,
-                okLabel, LocWindow.BtnCancel, LocNormalEdit.BtnSkipEdited);
-            if (choice == 2) targets = targets.Except(edited).ToList();
+                LocEditFile.DialogKeepTitle,
+                LocEditFile.DialogKeepBody(string.Join("\n", edited.Select(m => "· " + m.name))),
+                LocEditFile.BtnKeep, LocWindow.BtnCancel, LocNormalEdit.BtnOverwriteEdits);
+            if (choice == 0) keep.UnionWith(edited);
             return choice != 1;
+        }
+
+        /// <summary>
+        /// 写入 <paramref name="overwritten"/> 会让哪些位置的手动方向丢失。模型里的网格靠编辑文件保存，
+        /// 每个网格只能记一处方向，因此换一个通道存，也会顶掉原来那处。
+        /// </summary>
+        private static IEnumerable<string> AtRisk(Mesh mesh, IEnumerable<string> overwritten)
+            => GetWritability(mesh, out _) == MeshWritability.ImportedSubAsset
+                ? ManualEdits(mesh) : ManualEdits(mesh).Intersect(overwritten);
+
+        /// <summary>写入会盖掉别处手动改过的方向、又没法保留时，先确认。</summary>
+        private static bool ConfirmOverwriteEdits(Mesh mesh, IEnumerable<string> atRisk)
+            => !atRisk.Any() ||
+               EditorUtility.DisplayDialog(LocNormalEdit.DialogOverwriteEditsTitle,
+                                           LocNormalEdit.DialogOverwriteEditsBody("· " + mesh.name),
+                                           LocWindow.BtnOverwriteAnyway, LocWindow.BtnCancel);
+
+        /// <summary>
+        /// 取出网格上的手动编辑。同时改过几处时，取 <paramref name="preferred"/> 里的那一处。
+        ///
+        /// 写入设置已知时直接用；1.9.0 编辑过的独立 .asset 只记了存在哪个通道，没记存储空间，两种
+        /// 都解一遍，取「改过的点」更少的那个 —— 用错空间去解，几乎每个点都会对不上。
+        /// </summary>
+        private OutlineEditSet ExtractManualEdits(Mesh mesh, params string[] preferred)
+        {
+            var keys   = ManualEdits(mesh);
+            var known  = ConfigOf(mesh);
+            var config = known ?? CurrentConfig;
+            // 没有「手动改过」标记，就只有强弱与深度偏移可取。
+            if (keys.Count == 0) return OutlineEditSet.Extract(mesh, config, withDirections: false);
+
+            string key = preferred.FirstOrDefault(keys.Contains) ??
+                         (keys.Contains(config.DirectionKey) ? config.DirectionKey : keys.First());
+            if (known.HasValue && key == config.DirectionKey) return OutlineEditSet.Extract(mesh, config);
+            config = config.WithDirectionKey(key);
+
+            config.Space = NormalSpace.Tangent;
+            var asTangent = OutlineEditSet.Extract(mesh, config);
+            config.Space = NormalSpace.Object;
+            var asObject  = OutlineEditSet.Extract(mesh, config);
+            if (asTangent == null || asObject == null) return asTangent ?? asObject;
+            return asTangent.EditedCount <= asObject.EditedCount ? asTangent : asObject;
         }
 
         /// <summary>写入方向之前的把关：网格数据有误、或会覆盖主贴图 UV 时先确认。</summary>
@@ -1562,16 +1665,30 @@ namespace OutlineSmoothNormalsGenerator
             string location = StrengthLocation();
             if (location == null) return true;
 
-            var unknown = targets.Where(m => !_strengthConfirmed.Contains((m, location)) &&
-                StorageWriter.HasStrengthData(m, _storageMode, _uvChannel, _strengthChannel)).ToList();
+            return ConfirmExistingData(targets, location, reset,
+                m => StorageWriter.HasStrengthData(m, _storageMode, _uvChannel, _strengthChannel),
+                LocWindow.DialogStrengthDataTitle, LocWindow.DialogStrengthDataBody, LocWindow.BtnStrengthReset);
+        }
+
+        /// <summary>深度偏移通道的同一种把关。</summary>
+        private bool ConfirmDepthChannel(List<Mesh> targets, out HashSet<Mesh> reset)
+        {
+            reset = new HashSet<Mesh>();
+            return ConfirmExistingData(targets, DepthLocation(), reset,
+                m => StorageWriter.HasDepthData(m, _depthChannel),
+                LocWindow.DialogDepthDataTitle, LocWindow.DialogDepthDataBody, LocWindow.BtnDepthReset);
+        }
+
+        private bool ConfirmExistingData(List<Mesh> targets, string location, HashSet<Mesh> reset,
+            System.Func<Mesh, bool> hasData, string title, System.Func<string, string, string> body, string resetLabel)
+        {
+            var unknown = targets.Where(m => !_strengthConfirmed.Contains((m, location)) && hasData(m)).ToList();
             if (unknown.Count == 0) return true;
 
             // 返回值：0 = 沿用，1 = 取消，2 = 重置。关掉对话框等同取消，数据不动。
             int choice = EditorUtility.DisplayDialogComplex(
-                LocWindow.DialogStrengthDataTitle,
-                LocWindow.DialogStrengthDataBody(location,
-                                                 string.Join("\n", unknown.Select(m => "· " + m.name))),
-                LocWindow.BtnStrengthKeep, LocWindow.BtnCancel, LocWindow.BtnStrengthReset);
+                title, body(location, string.Join("\n", unknown.Select(m => "· " + m.name))),
+                LocWindow.BtnStrengthKeep, LocWindow.BtnCancel, resetLabel);
             if (choice == 1) return false;
 
             if (choice == 2) reset.UnionWith(unknown);
@@ -1602,7 +1719,9 @@ namespace OutlineSmoothNormalsGenerator
             };
             bool hasStrength = _strengthChannel != StrengthChannel.WithNormal ||
                                StorageWriter.HasStrengthData(mesh, _storageMode, _uvChannel, _strengthChannel);
-            return hasStrength ? normal + LocWindow.LogStrengthSuffix(StrengthLocation()) : normal;
+            if (hasStrength) normal += LocWindow.LogStrengthSuffix(StrengthLocation());
+            if (_depthChannel != DepthChannel.Off) normal += LocWindow.LogDepthSuffix($"Vertex Color {_depthChannel}");
+            return normal;
         }
 
         /// <summary>
@@ -1618,9 +1737,11 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>
         /// 对勾选集合里的每个网格按当前存储模式生成并写入平滑法线。已有的描边强弱保留，
-        /// 没画过或在 <paramref name="resetStrength"/> 里的设为满宽。
+        /// 没画过或在 <paramref name="resetStrength"/> 里的设为满宽；深度偏移同理，设为不偏移。
+        /// <paramref name="keepEdits"/> 里的网格保留手动改过的方向。
         /// </summary>
-        private void GenerateSmoothNormals(List<Mesh> targets, HashSet<Mesh> resetStrength)
+        private void GenerateSmoothNormals(List<Mesh> targets, HashSet<Mesh> resetStrength, HashSet<Mesh> resetDepth,
+                                           HashSet<Mesh> keepEdits)
         {
             bool showProgress = targets.Count > 1 ||
                                 (targets.Count == 1 && targets[0] &&
@@ -1651,27 +1772,35 @@ namespace OutlineSmoothNormalsGenerator
                     var smoothNormals = OutlineSmoothNormalsCalculator.Calculate(mesh, _mergeTolerance);
                     if (smoothNormals == null) continue;   // 具体原因已由 Calculate 打印
 
+                    // 手动编辑必须在覆盖之前取出来。
+                    var kept = keepEdits.Contains(mesh)
+                        ? ExtractManualEdits(mesh, OverwrittenKeys().Prepend(DirectionKey()).ToArray()) : null;
+                    if (kept != null) smoothNormals = kept.KeepOnSameMesh(smoothNormals);
+
                     // 计算成功、真要动数据之前才抓快照（每个网格各存一份，供批量还原）。
                     CaptureSnapshot(mesh);
 
-                    StorageWriter.Write(mesh, smoothNormals, _storageMode, _vcChannel, _uvChannel, _normalSpace);
+                    CurrentConfig.WriteDirections(mesh, smoothNormals);
 
-                    ManualEdits(mesh).ExceptWith(OverwrittenKeys());
-                    SyncManualEditLabels(mesh);
+                    SetManualEdits(mesh, ManualEdits(mesh).Except(OverwrittenKeys())
+                                             .Concat(kept?.EditedCount > 0 ? new[] { DirectionKey() } : new string[0]));
+                    SetConfig(mesh, CurrentConfig);
 
                     // 方向刚覆盖了这一对顶点色通道，之前对它们答复过的「沿用」不再成立。
                     if (_storageMode == StorageMode.VertexColor)
                         for (var ch = StrengthChannel.R; ch <= StrengthChannel.A; ch++)
-                            if (StrengthConflicts(ch)) _strengthConfirmed.Remove((mesh, VcLocation(ch)));
+                            if (TakenByDirection(ch)) _strengthConfirmed.RemoveWhere(k => k.mesh == mesh && k.location.StartsWith(VcLocation(ch)));
 
                     if (resetStrength.Contains(mesh) ||
                         (_strengthChannel != StrengthChannel.WithNormal &&
                          StorageWriter.IsStrengthUnpainted(mesh, _strengthChannel)))
                         StorageWriter.WriteStrength(mesh, StorageWriter.FullStrength(mesh.vertexCount),
                                                     _storageMode, _uvChannel, _strengthChannel);
+                    if (resetDepth.Contains(mesh) || StorageWriter.IsDepthUnpainted(mesh, _depthChannel))
+                        StorageWriter.WriteDepth(mesh, new float[mesh.vertexCount], _depthChannel);
 
                     EditorUtility.SetDirty(mesh);
-                    _dirtyMeshes.Add(mesh);
+                    OutlineMeshSession.SetDirty(mesh, true);
                     ok++;
                     // 存储空间同样要记进日志：它决定材质该怎么解，事后排查描边偏斜时
                     // 这是第一个要确认的信息。切线通道模式恒为对象空间，照实记录。
@@ -1709,9 +1838,10 @@ namespace OutlineSmoothNormalsGenerator
 
             // 与「生成」相同的把关，提前到进入时问：免得编辑了半天才发现写不进去。
             var targets = new List<Mesh> { focus.Mesh };
-            var others = OverwrittenKeys().Where(k => k != DirectionKey());   // 本通道的手动修改正是要接着编辑的
-            if (!ConfirmOverwriteEdits(ref targets, others, LocWindow.BtnOverwriteAnyway) ||
-                !ConfirmStorageTargets(targets) || !ConfirmStrengthChannel(targets, out var resetStrength)) return;
+            var others = AtRisk(focus.Mesh, OverwrittenKeys()).Where(k => k != DirectionKey());   // 本通道的手动修改正是要接着编辑的
+            if (!ConfirmOverwriteEdits(focus.Mesh, others) ||
+                !ConfirmStorageTargets(targets) || !ConfirmStrengthChannel(targets, out var resetStrength) ||
+                !ConfirmDepthChannel(targets, out var resetDepth)) return;
 
             UpdatePreviewOutlineMat();
             ApplyBaseMatParams();
@@ -1723,11 +1853,8 @@ namespace OutlineSmoothNormalsGenerator
                 Matrix        = focus.PreviewMatrix,
                 TrustExisting = ManualEdits(focus.Mesh).Contains(DirectionKey()),
                 ResetStrength = resetStrength.Contains(focus.Mesh),
-                Config        = new OutlineNormalEditStage.Config
-                {
-                    Mode = _storageMode, VcChannel = _vcChannel, UvChannel = _uvChannel, Space = _normalSpace,
-                    Strength = _strengthChannel, MergeTolerance = _mergeTolerance,
-                },
+                ResetDepth    = resetDepth.Contains(focus.Mesh),
+                Config        = CurrentConfig,
                 Context = _meshEntries.Where(e => e != focus && e.Selected && e.Mesh)
                                       .Select(e => (e.Mesh, e.PreviewMatrix)).ToList(),
                 BaseMaterial    = new Material(_previewBaseMat)    { hideFlags = HideFlags.HideAndDontSave },
@@ -1737,17 +1864,12 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>编辑期间窗口被关掉时，重新打开并恢复到进入编辑时的目标与存储设置。</summary>
         internal static OutlineSmoothNormalsGeneratorWindow ReopenForEdit(
-            Object targetSource, Mesh mesh, OutlineNormalEditStage.Config config)
+            Object targetSource, Mesh mesh, OutlineBakeConfig config)
         {
             ShowWindow();
             var win = GetWindow<OutlineSmoothNormalsGeneratorWindow>();
-            win._storageMode     = config.Mode;
-            win._vcChannel       = config.VcChannel;
-            win._uvChannel       = config.UvChannel;
-            win._normalSpace     = config.Space;
-            win._strengthChannel = config.Strength;
-            win._mergeTolerance  = config.MergeTolerance;
             if (!win.SetTargetSource(targetSource)) win.SetTargetSource(mesh);
+            win.AdoptConfig(config);
             win.SelectMeshEntry(win._meshEntries.FindIndex(e => e.Mesh == mesh));
             return win;
         }
@@ -1755,26 +1877,71 @@ namespace OutlineSmoothNormalsGenerator
         /// <summary>把法线编辑的结果写回网格，走与「生成」相同的快照与待保存流程。</summary>
         /// <param name="directionWritten">写入了方向（可能只是自动计算的结果）。</param>
         /// <param name="directionEdited">方向是用户手动改过的，之后重新生成要先提醒。</param>
-        internal void ApplyNormalEdit(Mesh mesh, bool directionWritten, bool directionEdited, System.Action<Mesh> write)
+        /// <param name="log">写完后的日志，默认是「已应用」。</param>
+        internal void ApplyNormalEdit(Mesh mesh, bool directionWritten, bool directionEdited, System.Action<Mesh> write,
+                                      string log = null)
         {
             CaptureSnapshot(mesh);
             write(mesh);
-            if (directionWritten) ManualEdits(mesh).ExceptWith(OverwrittenKeys());
-            if (directionEdited)  ManualEdits(mesh).Add(DirectionKey());
-            SyncManualEditLabels(mesh);
+            if (directionWritten) SetManualEdits(mesh, ManualEdits(mesh).Except(OverwrittenKeys()));
+            if (directionEdited)  SetManualEdits(mesh, ManualEdits(mesh).Append(DirectionKey()));
+            SetConfig(mesh, CurrentConfig);
             EditorUtility.SetDirty(mesh);
-            _dirtyMeshes.Add(mesh);
+            OutlineMeshSession.SetDirty(mesh, true);
 
-            // 强弱刚由用户亲手确认过，之后重新生成不必再问来历。
+            // 强弱与深度偏移刚由用户亲手确认过，之后重新生成不必再问来历。
             string location = StrengthLocation();
             if (location != null) _strengthConfirmed.Add((mesh, location));
+            _strengthConfirmed.Add((mesh, DepthLocation()));
 
             var entry = _meshEntries.FirstOrDefault(e => e.Mesh == mesh);
             if (entry != null) entry.Selected = true;   // 否则不在「保存」的范围内
             _saveState = SaveState.NeedSave;
             RefreshDataStatus();
             Repaint();
-            Debug.Log($"{LocLog.Prefix} {LocNormalEdit.LogApplied(mesh.name)}", mesh);
+            Debug.Log($"{LocLog.Prefix} {log ?? LocNormalEdit.LogApplied(mesh.name)}", mesh);
+        }
+
+        /// <summary>把另一个网格上的手动编辑套用到焦点网格，写入流程与「应用」相同。</summary>
+        private void TransferEdits(Mesh from)
+        {
+            var to = _targetMesh;
+            if (!from || !to || from == to) return;
+
+            var edits = ExtractManualEdits(from);
+            if (edits == null || edits.IsEmpty)
+            {
+                EditorUtility.DisplayDialog(LocEditFile.DialogTransferTitle, LocEditFile.DialogNoEditsBody(from.name), LocWindow.BtnOk);
+                return;
+            }
+
+            var targets = new List<Mesh> { to };
+            if (!ConfirmOverwriteEdits(to, AtRisk(to, OverwrittenKeys())) || !ConfirmStorageTargets(targets) ||
+                !ConfirmStrengthChannel(targets, out var resetStrength) ||
+                !ConfirmDepthChannel(targets, out var resetDepth)) return;
+
+            var calculated = OutlineSmoothNormalsCalculator.Calculate(to, _mergeTolerance);
+            if (calculated == null) return;   // 原因已由 Calculate 打印
+            var result = edits.ApplyTo(to, calculated, _mergeTolerance);
+            if (result.Matched == 0)
+            {
+                EditorUtility.DisplayDialog(LocEditFile.DialogTransferTitle,
+                                            LocEditFile.DialogNoMatchBody(from.name, to.name), LocWindow.BtnOk);
+                return;
+            }
+
+            var config   = CurrentConfig;
+            var strength = result.Strength ?? (resetStrength.Contains(to)
+                ? StorageWriter.FullStrength(to.vertexCount) : config.ReadStrength(to));
+            var depth    = result.Depth ?? (resetDepth.Contains(to) ? new float[to.vertexCount] : config.ReadDepth(to));
+            ApplyNormalEdit(to, true, result.Applied > 0, mesh =>
+            {
+                config.WriteDirections(mesh, result.Directions);
+                config.WriteStrength(mesh, strength);
+                config.WriteDepth(mesh, depth);
+            }, LocEditFile.LogTransferred(from.name, to.name, result.Applied));
+            if (result.Missed > 0)
+                Debug.LogWarning($"{LocLog.Prefix} {LocEditFile.LogMissed(to.name, result.Missed, result.Applied + result.Missed)}", to);
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -1799,8 +1966,10 @@ namespace OutlineSmoothNormalsGenerator
 
             mutate(_targetMesh);
             ForgetStrengthAnswers(_targetMesh);
-            ManualEdits(_targetMesh).ExceptWith(clearedKeys);
-            SyncManualEditLabels(_targetMesh);
+            SetManualEdits(_targetMesh, ManualEdits(_targetMesh).Except(clearedKeys));
+            // 清掉的正是平滑法线所在的位置：网格上已没有平滑法线，也就谈不上写入设置。
+            var config = ConfigOf(_targetMesh);
+            SetConfig(_targetMesh, config.HasValue && clearedKeys.Contains(config.Value.DirectionKey) ? null : config);
 
             EditorUtility.SetDirty(_targetMesh);
             RefreshDataStatus();
@@ -1816,8 +1985,9 @@ namespace OutlineSmoothNormalsGenerator
                 bool hasExisting = existing != null && existing.Length == vCount;
                 var colors = new Color32[vCount];
 
-                // 正用作描边强弱的通道清成满宽：清成 128 的话描边会细一半。
-                byte Cleared(StrengthChannel ch) => ch == _strengthChannel ? (byte)255 : (byte)128;
+                // 正用作强弱或深度偏移的通道清成 255（满宽、不偏移）：清成 128 会变成一半。
+                byte Cleared(StrengthChannel ch)
+                    => ch == _strengthChannel || (int)ch == (int)_depthChannel ? (byte)255 : (byte)128;
                 byte cr = Cleared(StrengthChannel.R), cg = Cleared(StrengthChannel.G);
                 byte cb = Cleared(StrengthChannel.B), ca = Cleared(StrengthChannel.A);
                 for (int i = 0; i < vCount; i++)
@@ -2115,12 +2285,15 @@ namespace OutlineSmoothNormalsGenerator
             GUILayout.Space(8);
             DrawStrengthUI();
 
+            GUILayout.Space(8);
+            DrawDepthUI();
+
             EditorGUILayout.EndVertical();
         }
 
         /// <summary>
         /// 描边强弱存在哪个通道 —— 与方向的存储方式、存储空间都正交。
-        /// 被方向占用的顶点色通道禁选：写进去会互相覆盖。
+        /// 被方向或深度偏移占用的顶点色通道禁选：写进去会互相覆盖。
         /// </summary>
         private void DrawStrengthUI()
         {
@@ -2132,7 +2305,7 @@ namespace OutlineSmoothNormalsGenerator
             EditorGUILayout.BeginHorizontal();
             DrawStrengthTab(vcMode ? LocWindow.StrengthOff : LocWindow.StrengthWithNormal, StrengthChannel.WithNormal);
             for (var ch = StrengthChannel.R; ch <= StrengthChannel.A; ch++)
-                using (new EditorGUI.DisabledScope(StrengthConflicts(ch)))
+                using (new EditorGUI.DisabledScope(TakenByDirection(ch) || (int)ch == (int)_depthChannel))
                     DrawStrengthTab(ch.ToString(), ch);
             EditorGUILayout.EndHorizontal();
 
@@ -2153,6 +2326,34 @@ namespace OutlineSmoothNormalsGenerator
                 EditorGUILayout.HelpBox(LocWindow.StrengthCompressedHelp, MessageType.Warning);
         }
 
+        /// <summary>描边深度偏移存在哪个顶点色通道，与方向、强弱互斥。</summary>
+        private void DrawDepthUI()
+        {
+            GUILayout.Label(new GUIContent(LocWindow.LabelDepthChannel, LocWindow.LabelDepthChannelTooltip),
+                            OutlineEditorStyles.FieldCaption);
+            GUILayout.Space(2);
+
+            EditorGUILayout.BeginHorizontal();
+            DrawDepthTab(LocWindow.StrengthOff, DepthChannel.Off);
+            for (var ch = DepthChannel.R; ch <= DepthChannel.A; ch++)
+                using (new EditorGUI.DisabledScope(TakenByDirection((StrengthChannel)(int)ch) || (int)ch == (int)_strengthChannel))
+                    DrawDepthTab(ch.ToString(), ch);
+            EditorGUILayout.EndHorizontal();
+
+            GUILayout.Space(4);
+            EditorGUILayout.HelpBox(_depthChannel == DepthChannel.Off
+                ? LocWindow.DepthOffHelp : LocWindow.DepthVertexColorHelp(_depthChannel.ToString()), MessageType.None);
+            if (_depthUnpainted)
+                EditorGUILayout.HelpBox(LocWindow.DepthUnpaintedHelp, MessageType.Warning);
+        }
+
+        private void DrawDepthTab(string label, DepthChannel channel)
+        {
+            if (!OutlineEditorGUI.DrawSegmentChip(label, _depthChannel == channel, 26f)) return;
+            _depthChannel = channel;
+            RefreshStrengthState();
+        }
+
         private void DrawStrengthTab(string label, StrengthChannel channel)
         {
             if (OutlineEditorGUI.DrawSegmentChip(label, _strengthChannel == channel, 26f))
@@ -2166,17 +2367,19 @@ namespace OutlineSmoothNormalsGenerator
         }
 
         /// <summary>该顶点色通道是否正被方向占用。RG=0,1  GB=1,2  BA=2,3，起点即枚举值。</summary>
-        private bool StrengthConflicts(StrengthChannel channel)
+        private bool TakenByDirection(StrengthChannel channel)
         {
             if (_storageMode != StorageMode.VertexColor || channel == StrengthChannel.WithNormal) return false;
             int index = channel - StrengthChannel.R, first = (int)_vcChannel;
             return index == first || index == first + 1;
         }
 
-        /// <summary>改了方向的存储位置之后，强弱通道若被占用就退回「不使用」。</summary>
-        private void ResolveStrengthConflict()
+        /// <summary>改了方向的存储位置之后，强弱与深度偏移的通道若被占用就退回「不使用」。</summary>
+        private void ResolveChannelConflicts()
         {
-            if (StrengthConflicts(_strengthChannel)) SetStrengthChannel(StrengthChannel.WithNormal);
+            if (TakenByDirection((StrengthChannel)(int)_depthChannel)) _depthChannel = DepthChannel.Off;
+            if (TakenByDirection(_strengthChannel)) _strengthChannel = StrengthChannel.WithNormal;
+            RefreshStrengthState();
         }
 
         /// <summary>
@@ -2230,7 +2433,7 @@ namespace OutlineSmoothNormalsGenerator
                                                   _storageMode == mode, 42f))
             {
                 _storageMode = mode;
-                ResolveStrengthConflict();
+                ResolveChannelConflicts();
                 RefreshHealthReport();
             }
         }
@@ -2288,7 +2491,7 @@ namespace OutlineSmoothNormalsGenerator
             if (OutlineEditorGUI.DrawSegmentChip(label, _vcChannel == target, 26f))
             {
                 _vcChannel = target;
-                ResolveStrengthConflict();
+                ResolveChannelConflicts();
             }
         }
 
@@ -2310,6 +2513,11 @@ namespace OutlineSmoothNormalsGenerator
             {
                 dotColor = OutlineEditorStyles.Success;
                 desc     = LocWindow.VcHoldsStrength;
+            }
+            else if ((int)channel == (int)_depthChannel)
+            {
+                dotColor = OutlineEditorStyles.Success;
+                desc     = LocWindow.VcHoldsDepth;
             }
             else if (hasData)
             {
@@ -2502,9 +2710,21 @@ namespace OutlineSmoothNormalsGenerator
                     fontSize: 11, height: 26f, bold: false))
                 EditorApplication.delayCall += OpenNormalEdit;
 
+            // ── 从其他网格套用手动编辑 ───────────────────────────────
+            GUILayout.Space(4);
+            EditorGUILayout.BeginHorizontal();
+            _transferSource = (Mesh)EditorGUILayout.ObjectField(
+                new GUIContent(LocEditFile.FieldSource, LocEditFile.FieldSourceTooltip), _transferSource, typeof(Mesh), false);
+            GUI.enabled = _targetMesh && _transferSource && _transferSource != _targetMesh;
+            if (GUILayout.Button(new GUIContent(LocEditFile.BtnTransfer, LocEditFile.FieldSourceTooltip), GUILayout.ExpandWidth(false)))
+                EditorApplication.delayCall += () => TransferEdits(_transferSource);
+            EditorGUILayout.EndHorizontal();
+
             GUI.enabled = true;
             EditorGUILayout.EndVertical();
         }
+
+        private Mesh _transferSource;
 
         /// <summary>
         /// 在「生成」区域顶部展示焦点网格的健康检查报告；无异常时不占位。
@@ -2554,7 +2774,7 @@ namespace OutlineSmoothNormalsGenerator
 
             // 「保存」按钮固定文字，只切换可用状态；「需要保存 / 已保存 / 不可直接保存」
             // 通过按钮颜色与 tooltip 表达，而不是改按钮文字。
-            // 注意：不可写时右侧「另存为」会高亮为唯一出路 —— 即使禁用态 tooltip 不弹，
+            // 注意：不可写时下方「保存到编辑文件」「另存为」会高亮 —— 即使禁用态 tooltip 不弹，
             // 也能靠它把「怎么保存」引导到位。
             // 「保存」按钮反映【勾选集合】的聚合状态，而非单个焦点网格 —— 焦点网格
             // 已保存、但别的勾选网格还脏时，按钮绝不能显示成灰、让人以为都落盘了。
@@ -2562,7 +2782,7 @@ namespace OutlineSmoothNormalsGenerator
             int dirtyWritable = 0, dirtyBlocked = 0;
             foreach (var m in checkedMeshes)
             {
-                if (!_dirtyMeshes.Contains(m)) continue;
+                if (!IsDirty(m)) continue;
                 if (GetWritability(m, out _) == MeshWritability.Writable) dirtyWritable++;
                 else                                                      dirtyBlocked++;
             }
@@ -2608,13 +2828,22 @@ namespace OutlineSmoothNormalsGenerator
             GUILayout.Space(8);
             EditorGUILayout.EndHorizontal();
 
-            // ── 第二行：另存为独立 Mesh（作用于所有勾选项）─────────────
+            // ── 第二行：模型网格存进编辑文件，或另存为独立 Mesh ────────
             GUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8);
 
+            bool canSaveEdits = checkedMeshes.Any(IsUnsavedModelMesh);
+            GUI.enabled = canSaveEdits;
+            if (OutlineEditorGUI.DrawAccentButton(
+                    new GUIContent(LocEditFile.BtnSave, LocEditFile.BtnSaveTooltip),
+                    canSaveEdits ? OutlineEditorStyles.Accent : OutlineEditorStyles.Gray,
+                    canSaveEdits ? OutlineEditorStyles.OnAccent : OutlineEditorStyles.TextDisabled,
+                    fontSize: 11, height: 24f, bold: canSaveEdits))
+                EditorApplication.delayCall += SaveToEditFiles;
+
             GUI.enabled = SelectedCount > 0;
-            // 有勾选的网格不可直接保存时，这是唯一出路，因此高亮它。
+            // 有勾选的网格不可直接保存时，高亮这里能走通的办法。
             bool highlightDup = dirtyBlocked > 0;
             var dupColor = highlightDup ? OutlineEditorStyles.Accent : OutlineEditorStyles.Card * 1.5f;
             if (OutlineEditorGUI.DrawAccentButton(
@@ -3002,6 +3231,7 @@ namespace OutlineSmoothNormalsGenerator
         // outline params
         private float _outlineWidth  = 0.015f;   // 与 Outline.shader 的默认值一致
         private int   _outlineWidthMode;         // 0 = 屏幕空间, 1 = 世界空间
+        private float _outlineDepthOffset = 0.1f;   // 深度偏移推得最远时的距离，默认值同上
         private Color _outlineColor  = Color.white;
         private bool  _showBase      = true;
         private bool  _showOutline   = true;
@@ -3029,6 +3259,8 @@ namespace OutlineSmoothNormalsGenerator
         private static readonly int PropVcChannel    = Shader.PropertyToID("_VCChannel");
         private static readonly int PropNormalSpace  = Shader.PropertyToID("_NormalSpace");
         private static readonly int PropStrengthSrc  = Shader.PropertyToID("_OutlineStrengthSrc");
+        private static readonly int PropDepthSrc     = Shader.PropertyToID("_OutlineDepthSrc");
+        private static readonly int PropDepthOffset  = Shader.PropertyToID("_OutlineDepthOffset");
 
         private static readonly int PropBaseColor  = Shader.PropertyToID("_BaseColor");
         private static readonly int PropSmoothness = Shader.PropertyToID("_Smoothness");
@@ -3128,6 +3360,8 @@ namespace OutlineSmoothNormalsGenerator
             SetIfHas(_previewOutlineMat, PropUVChannel,        _uvChannel);
             SetIfHas(_previewOutlineMat, PropVcChannel,        (float)_vcChannel);
             SetIfHas(_previewOutlineMat, PropStrengthSrc,      (float)_strengthChannel);
+            SetIfHas(_previewOutlineMat, PropDepthSrc,         (float)_depthChannel);
+            SetIfHas(_previewOutlineMat, PropDepthOffset,      _outlineDepthOffset);
 
             // 切线通道模式恒为对象空间：预览必须跟实际解码一致，不能把 UI 上那个
             // 已被禁用（但仍保留着上次选择）的 _normalSpace 原样喂过去。
@@ -3451,6 +3685,9 @@ namespace OutlineSmoothNormalsGenerator
             _outlineWidthMode = EditorGUILayout.Popup(
                 new GUIContent(LocWindow.FieldWidthMode, LocWindow.FieldWidthModeTooltip),
                 _outlineWidthMode, LocWindow.WidthModeNames);
+            if (_depthChannel != DepthChannel.Off)
+                _outlineDepthOffset = EditorGUILayout.Slider(
+                    new GUIContent(LocWindow.FieldDepthOffset, LocWindow.FieldDepthOffsetTooltip), _outlineDepthOffset, 0f, 1f);
             if (EditorGUI.EndChangeCheck()) Repaint();
             GUI.enabled = true;
             EditorGUILayout.EndVertical();

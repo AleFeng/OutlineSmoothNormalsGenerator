@@ -49,8 +49,9 @@
 // 还是被整个拷进项目里，这条路径都成立。include 卫兵保证重复包含无害。
 #include "OutlineSmoothNormals.hlsl"
 
-// 描边强弱默认关闭，由包含方 #define OSN_OUTLINE_STRENGTH 启用（见
-// OutlineSmoothNormals.hlsl）。未启用时本模板与引入强弱之前完全一致。
+// 描边强弱与深度偏移默认关闭，由包含方 #define OSN_OUTLINE_STRENGTH /
+// OSN_OUTLINE_DEPTH_OFFSET 启用（见 OutlineSmoothNormals.hlsl）。未启用时与没有这两个
+// 功能的版本完全一致。
 #ifdef OSN_OUTLINE_STRENGTH
     // 自己写适配层的项目可能只定义了两个变换宏：此时不支持遮罩贴图，按满宽处理。
     #ifndef OSN_SAMPLE_WIDTH_MASK
@@ -91,7 +92,8 @@ struct OSN_OutlineVaryings
 };
 
 // ── 顶点着色器 ────────────────────────────────────────────────────────
-// 取平滑法线（解码 + 空间还原）→ 取描边强弱（启用时）→ 变换到世界 / 裁剪空间 → 外扩。
+// 取平滑法线（解码 + 空间还原）→ 取描边强弱（启用时）→ 变换到世界 / 裁剪空间 → 外扩
+// → 沿视线推远（启用深度偏移时）。
 //
 // normalOS / tangentOS 在 SkinnedMeshRenderer 上已是【蒙皮后】的值，
 // 所以切线空间存储下还原出的方向会跟随骨骼动画，关节处描边不会撕开。
@@ -126,6 +128,10 @@ OSN_OutlineVaryings OSN_OutlineVert(OSN_OutlineAttributes IN)
     float4 clipPos  = OSN_OBJECT_TO_CLIP(IN.positionOS.xyz);
 
     OUT.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, width, _OutlineWidthMode);
+#ifdef OSN_OUTLINE_DEPTH_OFFSET
+    OUT.positionCS = OSN_ApplyOutlineDepthOffset(
+        OUT.positionCS, OSN_GetOutlineDepthOffset(_OutlineDepthSrc, IN.color) * _OutlineDepthOffset);
+#endif
     return OUT;
 }
 

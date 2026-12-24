@@ -5,6 +5,9 @@ using UnityEngine;
 
 namespace OutlineSmoothNormalsGenerator
 {
+    /// <summary>正在编辑哪一种数据。</summary>
+    internal enum OutlineEditMode { Direction, Strength, Depth }
+
     /// <summary>
     /// 法线编辑的交互：选择、旋转手柄、目标点、快捷键，以及面板按钮背后的各项操作。
     /// 键位沿用 Unity 自己的习惯。
@@ -36,26 +39,95 @@ namespace OutlineSmoothNormalsGenerator
         {
             _stage     = stage;
             _aimTarget = stage.Bounds.center;
+            MaxFalloffRadius = Mathf.Max(stage.Bounds.size.magnitude * 0.5f, 1e-4f);
+            _falloffRadius   = MaxFalloffRadius * 0.2f;
             Brush      = new OutlineStrengthBrush(stage);
         }
 
         public OutlineStrengthBrush Brush { get; }
 
-        private bool _strengthMode;
+        private OutlineEditMode _mode;
 
-        /// <summary>true = 画强弱，false = 改方向。</summary>
-        public bool StrengthMode
+        public OutlineEditMode Mode
         {
-            get => _strengthMode;
+            get => _mode;
             set
             {
-                _strengthMode      = value;
-                _stage.ShowHeatmap = value && _stage.CanEditStrength;
+                _mode              = value;
+                _stage.ShowHeatmap = CanPaint;
                 SceneView.RepaintAll();
             }
         }
 
+        /// <summary>当前是画刷模式，并且有地方存放画出来的数据。</summary>
+        public bool CanPaint => _mode == OutlineEditMode.Strength && _stage.CanEditStrength ||
+                                _mode == OutlineEditMode.Depth    && _stage.CanEditDepth;
+
+        /// <summary>画刷正在画的那份数据。</summary>
+        public float[] Painted => _mode == OutlineEditMode.Depth ? Data.Depth : Data.Strength;
+
         public int  SelectedCount { get; private set; }
+
+        // ── 对称与衰减 ────────────────────────────────────────────────
+        private bool  _symmetry, _falloff;
+        private int   _symmetryAxis;
+        private float _falloffRadius;
+        private OutlineMirror _mirror;
+
+        // 由选区、衰减、对称共同决定；_main 照原样操作，_mirrored 做镜像操作。
+        private float[] _weights, _main, _mirrored;
+        private bool[]  _weightsFor;   // 算出上面三项时的选区
+
+        /// <summary>左右对称：改一侧时另一侧同步变化。</summary>
+        public bool Symmetry { get => _symmetry; set => SetInfluence(ref _symmetry, value); }
+
+        /// <summary>对称轴，0 / 1 / 2 = X / Y / Z（舞台里看到的坐标轴）。</summary>
+        public int SymmetryAxis
+        {
+            get => _symmetryAxis;
+            set { if (_symmetryAxis != value) _mirror = null; SetInfluence(ref _symmetryAxis, value); }
+        }
+
+        /// <summary>衰减：选中点周围一起按距离渐变。</summary>
+        public bool Falloff { get => _falloff; set => SetInfluence(ref _falloff, value); }
+
+        public float FalloffRadius
+        {
+            get => _falloffRadius;
+            set => SetInfluence(ref _falloffRadius, Mathf.Clamp(value, MaxFalloffRadius * 0.005f, MaxFalloffRadius));
+        }
+
+        public float MaxFalloffRadius { get; }
+
+        public OutlineMirror Mirror => _symmetry
+            ? _mirror ??= OutlineMirror.Build(_stage.Positions, _stage.Bounds, _symmetryAxis) : null;
+
+        private void SetInfluence<T>(ref T field, T value)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value)) return;
+            field       = value;
+            _weightsFor = null;
+            _stage.SelectionChanged();
+        }
+
+        private void UpdateWeights()
+        {
+            if (_weightsFor != null && _weightsFor.SequenceEqual(Data.Selected)) return;
+            _weightsFor = (bool[])Data.Selected.Clone();
+            _weights    = _falloff
+                ? OutlineNormalOps.Falloff(Data.Selected, _stage.Positions, _stage.Neighbors, _falloffRadius)
+                : System.Array.ConvertAll(Data.Selected, s => s ? 1f : 0f);
+            _main     = _weights;
+            _mirrored = null;
+            Mirror?.Split(_weights, out _main, out _mirrored);
+        }
+
+        /// <summary>编辑会影响这个点多少，0–1，含镜像带来的影响。</summary>
+        public float Influence(int point)
+            => _mirrored == null ? _main[point] : Mathf.Max(_main[point], _mirrored[point]);
+
+        /// <summary>这个点只因为对称才受影响。</summary>
+        public bool IsMirroredOnly(int point) => _weights[point] <= 0f;
         public bool HasClipboard => _clipboard.HasValue;
 
         /// <summary>显示可拖动的目标点。</summary>
@@ -67,6 +139,7 @@ namespace OutlineSmoothNormalsGenerator
             SelectedCount = 0;
             foreach (bool s in Data.Selected)
                 if (s) SelectedCount++;
+            UpdateWeights();
         }
 
         public void OnSceneGUI(SceneView view)
@@ -75,9 +148,9 @@ namespace OutlineSmoothNormalsGenerator
             HandleCommands(e, view);
             HandleKeys(e);
 
-            if (_strengthMode)
+            if (_mode != OutlineEditMode.Direction)
             {
-                if (_stage.CanEditStrength) Brush.OnSceneGUI();
+                if (CanPaint) Brush.OnSceneGUI();
                 return;
             }
 
@@ -118,8 +191,11 @@ namespace OutlineSmoothNormalsGenerator
 
                 // 手柄给的是世界空间的增量，方向存在对象空间，两边各换算一次。
                 var delta = rotation * Quaternion.Inverse(_dragStart);
-                var local = Quaternion.Inverse(_stage.Rotation) * delta * _stage.Rotation;
-                OutlineNormalOps.Rotate(Data.Directions, _directionsAtDragStart, Data.Selected, local);
+                Apply((weights, mirrored) =>
+                {
+                    var turn = Quaternion.Inverse(_stage.Rotation) * (mirrored ? Mirror.Reflect(delta) : delta) * _stage.Rotation;
+                    OutlineNormalOps.Rotate(Data.Directions, _directionsAtDragStart, weights, turn);
+                });
                 _stage.DataChanged();
             }
             if (_rotating && GUIUtility.hotControl == 0) _rotating = false;
@@ -141,7 +217,7 @@ namespace OutlineSmoothNormalsGenerator
         private Quaternion BaseHandleRotation()
         {
             if (Tools.pivotRotation == PivotRotation.Global) return Quaternion.identity;
-            var average = _stage.Rotation * OutlineNormalOps.Average(Data.Directions, Data.Selected);
+            var average = _stage.Rotation * AverageDirection();
             return average == Vector3.zero ? Quaternion.identity : Quaternion.LookRotation(average);
         }
 
@@ -281,6 +357,8 @@ namespace OutlineSmoothNormalsGenerator
             {
                 case KeyCode.Escape when SelectedCount > 0: ClearSelection(); break;
                 case KeyCode.L      when SelectedCount > 0: SelectLinked();   break;
+                case KeyCode.LeftBracket  when _falloff && _mode == OutlineEditMode.Direction: FalloffRadius /= 1.15f; break;
+                case KeyCode.RightBracket when _falloff && _mode == OutlineEditMode.Direction: FalloffRadius *= 1.15f; break;
                 default: return;
             }
             e.Use();
@@ -294,28 +372,33 @@ namespace OutlineSmoothNormalsGenerator
         public void InvertSelection() => ChangeSelection(s => { for (int i = 0; i < s.Length; i++) s[i] = !s[i]; });
         public void SelectLinked()    => ChangeSelection(s => OutlineNormalOps.SelectLinked(s, _stage.Neighbors));
 
-        /// <summary>选中点的平均方向（对象空间），面板显示用。</summary>
-        public Vector3 AverageDirection() => OutlineNormalOps.Average(Data.Directions, Data.Selected);
+        /// <summary>选中点的平均方向（对象空间）。对称时只算为准的一侧，否则左右会互相抵消。</summary>
+        public Vector3 AverageDirection() => OutlineNormalOps.Average(Data.Directions, _main);
 
-        public void SetDirection(Vector3 direction)
-            => Edit(LocNormalEdit.UndoSet, () => OutlineNormalOps.Set(Data.Directions, Data.Selected, direction));
+        public void SetDirection(Vector3 direction) => SetDirection(LocNormalEdit.UndoSet, direction);
 
-        public void Average()
-            => Edit(LocNormalEdit.BtnAverage, () => OutlineNormalOps.Set(Data.Directions, Data.Selected, AverageDirection()));
+        private void SetDirection(string label, Vector3 direction)
+            => Edit(label, (from, weights, mirrored) =>
+                OutlineNormalOps.Set(Data.Directions, from, weights, mirrored ? ReflectDirection(direction) : direction));
+
+        public void Average() => SetDirection(LocNormalEdit.BtnAverage, AverageDirection());
 
         public void Smooth(float amount)
-            => Edit(LocNormalEdit.BtnSmooth, () => OutlineNormalOps.Smooth(Data.Directions, Data.Selected, _stage.Neighbors, amount));
+            => Edit(LocNormalEdit.BtnSmooth, (from, weights, _) =>
+                OutlineNormalOps.Smooth(Data.Directions, from, weights, _stage.Neighbors, amount));
 
         public void Flip()
-            => Edit(LocNormalEdit.BtnFlip, () => OutlineNormalOps.Flip(Data.Directions, Data.Selected));
+            => Edit(LocNormalEdit.BtnFlip, (from, weights, _) => OutlineNormalOps.Flip(Data.Directions, from, weights));
 
         public void ResetDirections()
-            => Edit(LocNormalEdit.BtnReset, () => OutlineNormalOps.Copy(Data.Directions, _stage.CalculatedDirections, Data.Selected));
+            => Edit(LocNormalEdit.BtnReset, (from, weights, _) =>
+                OutlineNormalOps.Copy(Data.Directions, from, weights, _stage.CalculatedDirections), keepOnPlane: false);
 
         public void Aim(bool away)
-            => Edit(away ? LocNormalEdit.BtnAimAway : LocNormalEdit.BtnAimAt,
-                    () => OutlineNormalOps.Aim(Data.Directions, Data.Selected, _stage.Positions, _aimTarget, away,
-                                               Quaternion.Inverse(_stage.Rotation)));
+            => Edit(away ? LocNormalEdit.BtnAimAway : LocNormalEdit.BtnAimAt, (from, weights, mirrored) =>
+                OutlineNormalOps.Aim(Data.Directions, from, weights, _stage.Positions,
+                                     mirrored ? Mirror.ReflectPoint(_aimTarget) : _aimTarget, away,
+                                     Quaternion.Inverse(_stage.Rotation)));
 
         public void CopyDirection()
         {
@@ -325,25 +408,48 @@ namespace OutlineSmoothNormalsGenerator
 
         public void PasteDirection()
         {
-            if (_clipboard.HasValue)
-                Edit(LocNormalEdit.BtnPaste, () => OutlineNormalOps.Set(Data.Directions, Data.Selected, _clipboard.Value));
+            if (_clipboard.HasValue) SetDirection(LocNormalEdit.BtnPaste, _clipboard.Value);
         }
 
-        /// <summary>把选中的点（或全部点）的强弱设为画刷的目标值。</summary>
-        public void FillStrength(bool selectedOnly)
+        /// <summary>把选中的点（或全部点）设为画刷的目标值。</summary>
+        public void Fill(bool selectedOnly)
         {
             _stage.RecordUndo(LocNormalEdit.UndoFill);
-            for (int p = 0; p < _stage.PointCount; p++)
-                if (!selectedOnly || Data.Selected[p]) Data.Strength[p] = Brush.Target;
+            var values = Painted;
+            for (int p = 0; p < values.Length; p++)
+                values[p] = Mathf.Lerp(values[p], Brush.Target, selectedOnly ? Influence(p) : 1f);
             _stage.DataChanged();
         }
 
-        private void Edit(string label, System.Action change)
+        /// <summary>把整整一侧的数据（当前模式的那一种）镜像到另一侧。</summary>
+        public void MirrorSide(bool fromPositive)
+        {
+            _stage.RecordUndo(LocNormalEdit.UndoMirror);
+            if (_mode == OutlineEditMode.Direction) Mirror.CopySide(Data.Directions, fromPositive, ReflectDirection);
+            else                                    Mirror.CopySide(Painted, fromPositive, v => v);
+            _stage.DataChanged();
+        }
+
+        /// <summary>对称面在世界空间，方向存在对象空间，两边各换算一次。</summary>
+        private Vector3 ReflectDirection(Vector3 direction)
+            => (Quaternion.Inverse(_stage.Rotation) * Mirror.Reflect(_stage.Rotation * direction)).normalized;
+
+        private void Edit(string label, System.Action<Vector3[], float[], bool> change, bool keepOnPlane = true)
         {
             if (SelectedCount == 0) return;
             _stage.RecordUndo(label);
-            change();
+            var from = (Vector3[])Data.Directions.Clone();
+            Apply((weights, mirrored) => change(from, weights, mirrored), keepOnPlane);
             _stage.DataChanged();
+        }
+
+        /// <summary>先处理选区，对称时再对另一侧做镜像的同一操作。</summary>
+        private void Apply(System.Action<float[], bool> change, bool keepOnPlane = true)
+        {
+            change(_main, false);
+            if (_mirrored == null) return;
+            change(_mirrored, true);
+            if (keepOnPlane) Mirror.KeepOnPlane(Data.Directions, _main, _stage.Rotation);
         }
 
         private void FrameSelection(SceneView view)

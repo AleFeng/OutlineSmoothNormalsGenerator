@@ -137,6 +137,13 @@ namespace OutlineSmoothNormalsGenerator
                 OutlineSmoothNormalsCalculator.MaxMergeTolerance);
         }
 
+        /// <summary>自动烘焙写入时用的设置。导入时不生成强弱与深度偏移。</summary>
+        internal OutlineBakeConfig BakeConfig => new OutlineBakeConfig
+        {
+            Mode = storageMode, VcChannel = vcChannel, UvChannel = uvChannel, Space = EffectiveNormalSpace,
+            MergeTolerance = mergeTolerance,
+        };
+
         /// <summary>把当前配置写回 <c>ProjectSettings/OutlineSmoothNormals.asset</c>。</summary>
         public void Save() => Save(true);
     }

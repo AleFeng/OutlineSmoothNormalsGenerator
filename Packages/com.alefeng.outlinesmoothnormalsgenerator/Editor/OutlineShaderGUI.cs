@@ -114,6 +114,7 @@ namespace OutlineSmoothNormalsGenerator
                 EditorGUILayout.HelpBox(LocShaderGUI.SpaceNotApplicable, MessageType.None);
 
             DrawStrength(matEditor, props, mode);
+            DrawDepth(matEditor, props, mode);
 
             EditorGUILayout.Space(8);
             matEditor.RenderQueueField();
@@ -254,14 +255,49 @@ namespace OutlineSmoothNormalsGenerator
             }
             else
             {
-                // 顶点色模式下方向占两个相邻通道：RG=0,1  GB=1,2  BA=2,3，起点即 _VCChannel。
-                int first = vc != null ? (int)vc.floatValue : 2;
-                int channel = src - 1;
-                bool conflict = mode == 0 && (channel == first || channel == first + 1);
+                bool conflict = TakenByDirection(src, mode, vc);
                 EditorGUILayout.HelpBox(conflict ? LocShaderGUI.StrengthConflict
                                                  : LocShaderGUI.StrengthHintVertexColor,
                                         conflict ? MessageType.Error : MessageType.Info);
             }
+        }
+
+        /// <summary>
+        /// 顶点色通道（1–4 = R–A）是否被方向占用。顶点色模式下方向占两个相邻通道：
+        /// RG=0,1  GB=1,2  BA=2,3，起点即 _VCChannel。
+        /// </summary>
+        private static bool TakenByDirection(int source, int mode, MaterialProperty vcChannel)
+        {
+            int first = vcChannel != null ? (int)vcChannel.floatValue : 2, channel = source - 1;
+            return mode == 0 && (channel == first || channel == first + 1);
+        }
+
+        /// <summary>描边深度偏移：来源、最大距离与通道冲突。自定义 Shader 缺属性时的处理同强弱。</summary>
+        private void DrawDepth(MaterialEditor me, MaterialProperty[] props, int mode)
+        {
+            var prop = FindProperty("_OutlineDepthSrc", props, false);
+
+            EditorGUILayout.Space(8);
+            DrawHeader(LocShaderGUI.HeaderDepth);
+            if (prop == null)
+            {
+                EditorGUILayout.HelpBox(LocShaderGUI.DepthNotEnabled, MessageType.Info);
+                return;
+            }
+            me.ShaderProperty(prop, LocShaderGUI.PropDepthSrc);
+            if (prop.hasMixedValue || (int)prop.floatValue == 0) return;
+
+            DrawProp(me, props, "_OutlineDepthOffset", LocShaderGUI.PropDepthOffset);
+
+            var normalSrc = FindProperty("_SmoothNormalSrc", props, false);
+            var vc        = FindProperty("_VCChannel", props, false);
+            var strength  = FindProperty("_OutlineStrengthSrc", props, false);
+            if (normalSrc?.hasMixedValue == true || vc?.hasMixedValue == true || strength?.hasMixedValue == true) return;
+
+            int  src      = (int)prop.floatValue;   // 1–4 = R–A，与强弱来源的编号相同
+            bool conflict = TakenByDirection(src, mode, vc) || strength != null && (int)strength.floatValue == src;
+            EditorGUILayout.HelpBox(conflict ? LocShaderGUI.DepthConflict : LocShaderGUI.DepthHint,
+                                    conflict ? MessageType.Error : MessageType.Info);
         }
 
         /// <summary>

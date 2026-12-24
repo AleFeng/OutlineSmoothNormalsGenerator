@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 using StorageMode = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StorageMode;
@@ -17,6 +18,9 @@ namespace OutlineSmoothNormalsGenerator
     ///
     /// 【复用】计算与写入直接调用 <see cref="OutlineSmoothNormalsCalculator"/> 与
     /// <see cref="StorageWriter"/>，与手动窗口、生产描边 shader 的编码完全一致。
+    ///
+    /// 【编辑文件】模型旁有 <see cref="OutlineEditFile"/> 时，不论自动烘焙是否开启，都按其中的
+    /// 设置生成并套回手动编辑。
     ///
     /// 【可扩展】两个 static 委托允许团队接私有管线，空则回退默认；
     /// 一般用 <c>[InitializeOnLoadMethod]</c> 在加载时赋值一次。
@@ -57,23 +61,37 @@ namespace OutlineSmoothNormalsGenerator
         private void OnPostprocessModel(GameObject root)
         {
             var settings = OutlineNormalsSettings.instance;
-            if (!settings.AutoBakeEnabled) return;
-
             var importer = assetImporter as ModelImporter;
 
-            bool shouldBake = ShouldBakeRule != null
+            // 编辑文件不受自动烘焙开关影响：它是用户针对这个模型明确保存下来的。
+            var editFile = OutlineEditFile.Load(assetPath);
+            if (File.Exists(OutlineEditFile.PathFor(assetPath)))
+            {
+                context.DependsOnSourceAsset(OutlineEditFile.PathFor(assetPath));
+                EditFilesRead.Add(assetPath);
+            }
+
+            bool shouldBake = settings.AutoBakeEnabled && (ShouldBakeRule != null
                 ? ShouldBakeRule(assetPath, importer)
-                : DefaultRule(assetPath, settings);
-            if (!shouldBake) return;
+                : DefaultRule(assetPath, settings));
+            if (!shouldBake && editFile == null) return;
 
             var meshes = CollectMeshes(root);
+            if (editFile != null)
+                foreach (var record in editFile.Records)
+                    if (!meshes.Exists(m => m.name == record.mesh))
+                        Debug.LogWarning($"{LocLog.Prefix} {LocEditFile.LogMeshGone(assetPath, record.mesh)}");
             if (meshes.Count == 0) return;
 
-            int baked = 0, skipped = 0;
+            int baked = 0, skipped = 0, restored = 0, restoredPoints = 0;
             foreach (var mesh in meshes)
             {
+                var record = editFile?.Find(mesh.name);
+                if (record == null && !shouldBake) continue;
+                var config = record?.config ?? settings.BakeConfig;
+
                 // 先体检：只有确实无法处理（Error）才跳过；告警照常烘焙，随汇总日志提示。
-                var report = OutlineMeshValidator.Validate(mesh, settings.StorageMode, settings.EffectiveNormalSpace);
+                var report = OutlineMeshValidator.Validate(mesh, config.Mode, config.Space);
                 if (report.HasError)
                 {
                     skipped++;
@@ -82,7 +100,7 @@ namespace OutlineSmoothNormalsGenerator
                     continue;
                 }
 
-                var smoothNormals = OutlineSmoothNormalsCalculator.Calculate(mesh, settings.MergeTolerance);
+                var smoothNormals = OutlineSmoothNormalsCalculator.Calculate(mesh, config.MergeTolerance);
                 if (smoothNormals == null)
                 {
                     skipped++;
@@ -91,25 +109,34 @@ namespace OutlineSmoothNormalsGenerator
                     continue;
                 }
 
-                if (CustomStorageWriter != null)
-                    CustomStorageWriter(mesh, smoothNormals);
+                if (record != null)
+                {
+                    var directions = ApplyRecord(mesh, record, smoothNormals, out int points);
+                    restoredPoints += points;
+                    restored++;
+                    // 团队的自定义写法读的是私有通道，同样要拿到套回编辑之后的方向。
+                    if (shouldBake) CustomStorageWriter?.Invoke(mesh, directions);
+                }
                 else
                 {
-                    StorageWriter.Write(mesh, smoothNormals, settings.StorageMode, settings.VcChannel,
-                                        settings.UvChannel, settings.EffectiveNormalSpace);
-
-                    // 导入时没法询问用户，而模型自带的切线 w / UV 第三分量不会是描边强弱，一律按
-                    // 满宽写。顶点色里的强弱（DCC 里画好的）不在此列，原样保留。
-                    StorageWriter.WriteStrength(mesh, StorageWriter.FullStrength(mesh.vertexCount), settings.StorageMode,
-                        settings.UvChannel, OutlineSmoothNormalsGeneratorWindow.StrengthChannel.WithNormal);
+                    if (CustomStorageWriter != null)
+                        CustomStorageWriter(mesh, smoothNormals);
+                    else
+                    {
+                        config.WriteDirections(mesh, smoothNormals);
+                        ResetStrengthWithNormal(mesh, config);
+                    }
+                    baked++;
                 }
 
-                baked++;
-
-                if (report.HasWarning)
+                // 编辑文件里的网格在编辑时已经看过这些告警，不必每次导入都重复。
+                if (report.HasWarning && record == null)
                     Debug.LogWarning(LocLog.Prefix + " " +
                         LocLog.BakedWithWarnings(mesh.name, report.Summary()));
             }
+
+            if (restored > 0)
+                Debug.Log($"{LocLog.Prefix} {LocEditFile.LogApplied(assetPath, restored, restoredPoints)}");
 
             if (baked > 0)
             {
@@ -120,6 +147,34 @@ namespace OutlineSmoothNormalsGenerator
                     (skipped > 0 ? LocLog.AutoBakeSkippedSuffix(skipped)
                                  : LocLog.AutoBakeDoneSuffix));
             }
+        }
+
+        /// <summary>
+        /// 随方向一起存的强弱，导入时一律先设为满宽：此时没法询问用户，而模型自带的切线 w / UV
+        /// 第三分量不会是描边强弱。顶点色里的强弱（DCC 里画好的）不在此列，原样保留。
+        /// </summary>
+        private static void ResetStrengthWithNormal(Mesh mesh, OutlineBakeConfig config)
+            => StorageWriter.WriteStrength(mesh, StorageWriter.FullStrength(mesh.vertexCount), config.Mode,
+                config.UvChannel, OutlineSmoothNormalsGeneratorWindow.StrengthChannel.WithNormal);
+
+        /// <summary>按编辑文件里的记录写入方向、强弱与深度偏移，返回套回编辑之后的方向。</summary>
+        private static Vector3[] ApplyRecord(Mesh mesh, OutlineEditFile.Record record, Vector3[] smoothNormals,
+                                             out int restoredPoints)
+        {
+            var config = record.config;
+            var result = record.edits.ApplyTo(mesh, smoothNormals, config.MergeTolerance);
+
+            config.WriteDirections(mesh, result.Directions);
+            // 没有记录强弱 = 保存时全为满宽，深度同理。必须照写：模型自带的顶点色里可能是 AO 之类，
+            // 用户当时选了「重置」，不写的话它又会被当成强弱。
+            config.WriteStrength(mesh, result.Strength ?? StorageWriter.FullStrength(mesh.vertexCount));
+            config.WriteDepth(mesh, result.Depth ?? new float[mesh.vertexCount]);
+
+            if (result.Missed > 0)
+                Debug.LogWarning($"{LocLog.Prefix} " +
+                    LocEditFile.LogMissed(mesh.name, result.Missed, result.Applied + result.Missed));
+            restoredPoints = result.Applied;
+            return result.Directions;
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -223,6 +278,9 @@ namespace OutlineSmoothNormalsGenerator
             string[] importedAssets, string[] deletedAssets,
             string[] movedAssets, string[] movedFromAssetPaths)
         {
+            OutlineMeshSession.OnModelsImported(importedAssets);
+            SyncEditFiles(importedAssets, deletedAssets, movedAssets, movedFromAssetPaths);
+
             var settings = OutlineNormalsSettings.instance;
             if (!settings.AutoBakeEnabled) return;
             if (ShouldBakeRule != null) return;
@@ -242,12 +300,57 @@ namespace OutlineSmoothNormalsGenerator
 
             if (toReimport == null) return;
 
-            // 延迟到本次资源处理结束后再触发，避免在回调内重入导入管线。
+            ReimportLater(toReimport);
+        }
+
+        /// <summary>延迟到本次资源处理结束后再触发，避免在回调内重入导入管线。</summary>
+        private static void ReimportLater(IReadOnlyCollection<string> paths)
+        {
+            if (paths.Count == 0) return;
             EditorApplication.delayCall += () =>
             {
-                foreach (var path in toReimport)
+                foreach (var path in paths)
                     AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
             };
+        }
+
+        /// <summary>
+        /// 本批导入中，确实读过编辑文件的模型。
+        ///
+        /// 不能只看模型在不在 importedAssets 里：Unity 会缓存以前的导入结果，而还没有编辑文件时的
+        /// 那一份并不依赖编辑文件，永远算「有效」。编辑文件一变，Unity 就可能直接换回那份旧结果，
+        /// 本处理程序根本没运行，编辑便悄悄消失了。
+        /// </summary>
+        private static readonly HashSet<string> EditFilesRead = new HashSet<string>();
+
+        /// <summary>
+        /// 让模型与旁边的编辑文件保持一致：编辑文件新增、改动（例如从版本库拉取）或删除后重新导入
+        /// 模型；模型单独移动或改名时，编辑文件跟着走。
+        /// </summary>
+        private static void SyncEditFiles(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
+        {
+            var reimport = new HashSet<string>();
+            foreach (string path in imported.Concat(deleted).Concat(moved).Concat(movedFrom))
+            {
+                if (!path.EndsWith(OutlineEditFile.Extension, StringComparison.OrdinalIgnoreCase)) continue;
+                string model = path.Substring(0, path.Length - OutlineEditFile.Extension.Length);
+                if (!EditFilesRead.Contains(model) && AssetImporter.GetAtPath(model) is ModelImporter) reimport.Add(model);
+            }
+            EditFilesRead.Clear();
+
+            for (int i = 0; i < moved.Length; i++)
+            {
+                string from = OutlineEditFile.PathFor(movedFrom[i]), to = OutlineEditFile.PathFor(moved[i]);
+                // 整个文件夹一起移动时，编辑文件已经不在原处，不用管。
+                if (!File.Exists(from) || File.Exists(to) || !(AssetImporter.GetAtPath(moved[i]) is ModelImporter)) continue;
+                EditorApplication.delayCall += () =>
+                {
+                    string error = AssetDatabase.MoveAsset(from, to);
+                    if (!string.IsNullOrEmpty(error)) Debug.LogWarning($"{LocLog.Prefix} {error}");
+                };
+            }
+
+            ReimportLater(reimport);
         }
     }
 }

@@ -72,6 +72,12 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
         _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
         [NoScaleOffset]
         _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
+
+        // 描边深度偏移：沿视线把描边推远，隐藏内部线、保留外轮廓。来源需与工具里选的一致。
+        // 顶点色里存的是 1 - 偏移，白色 = 不偏移；下面是推得最远时的距离（世界单位）。
+        [Enum(Off, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4)]
+        _OutlineDepthSrc ("Outline Depth Source", Float) = 0
+        _OutlineDepthOffset ("Outline Depth Offset", Range(0, 1)) = 0.1
     }
 
     SubShader
@@ -100,12 +106,13 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
             #pragma fragment OSN_OutlineFrag
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
+            #define OSN_OUTLINE_STRENGTH       // 启用逐顶点描边强弱
+            #define OSN_OUTLINE_DEPTH_OFFSET   // 启用逐顶点深度偏移。都必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
 
             // SRP Batcher 要求同一 Shader 各 Pass 的 UnityPerMaterial【完全一致】，
             // 因此两个 Pass 都要声明全部属性 —— 包括本 Pass 用不到的那些 NPR 参数。
-            // 描边那 7 个用 OSN_OUTLINE_MATERIAL_FIELDS 展开，与 FORWARD Pass 共用
+            // 描边那 9 个用 OSN_OUTLINE_MATERIAL_FIELDS 展开，与 FORWARD Pass 共用
             // 同一个宏：手抄的话改一处漏一处，两边布局一错 batcher 就静默失效。
             CBUFFER_START(UnityPerMaterial)
                 float4 _BaseColor;
@@ -144,8 +151,9 @@ Shader "OutlineSmoothNormalsGenerator/Outline URP"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             // 本 Pass 只为拿 OSN_OUTLINE_MATERIAL_FIELDS 宏 —— CBUFFER 必须与
-            // OUTLINE Pass 逐字一致，就不能在这边手抄那 7 个属性。
-            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
+            // OUTLINE Pass 逐字一致，就不能在这边手抄那 9 个属性。
+            #define OSN_OUTLINE_STRENGTH       // 启用逐顶点描边强弱
+            #define OSN_OUTLINE_DEPTH_OFFSET   // 启用逐顶点深度偏移。都必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/Demo/OutlineNPR.hlsl"
 

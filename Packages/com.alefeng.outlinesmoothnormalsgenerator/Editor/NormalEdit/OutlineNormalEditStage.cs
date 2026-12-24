@@ -3,10 +3,9 @@ using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using NormalSpace = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.NormalSpace;
+using DepthChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.DepthChannel;
 using StorageMode = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StorageMode;
 using StrengthChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StrengthChannel;
-using VertexColorChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.VertexColorChannel;
 
 namespace OutlineSmoothNormalsGenerator
 {
@@ -21,17 +20,6 @@ namespace OutlineSmoothNormalsGenerator
     /// </summary>
     internal sealed class OutlineNormalEditStage : PreviewSceneStage
     {
-        /// <summary>写到哪、怎么写 —— 进入时从工具窗口取一次，编辑期间不变。</summary>
-        internal struct Config
-        {
-            public StorageMode Mode;
-            public VertexColorChannel VcChannel;
-            public int UvChannel;
-            public NormalSpace Space;
-            public StrengthChannel Strength;
-            public float MergeTolerance;
-        }
-
         /// <summary>进入舞台所需的一切，由工具窗口填好。</summary>
         internal struct Request
         {
@@ -39,7 +27,9 @@ namespace OutlineSmoothNormalsGenerator
             public Object TargetSource;
             public Mesh Mesh;
             public Matrix4x4 Matrix;
-            public Config Config;
+
+            /// <summary>写到哪、怎么写 —— 进入时从工具窗口取一次，编辑期间不变。</summary>
+            public OutlineBakeConfig Config;
 
             /// <summary>
             /// 已知通道里就是（手动改过的）平滑法线，不必再猜 —— 翻转、指向目标之后方向可以朝里，
@@ -49,6 +39,9 @@ namespace OutlineSmoothNormalsGenerator
 
             /// <summary>忽略网格上已有的强弱，从满宽开始。</summary>
             public bool ResetStrength;
+
+            /// <summary>忽略网格上已有的深度偏移，从不偏移开始。</summary>
+            public bool ResetDepth;
 
             /// <summary>一起显示、但不可编辑的其他网格。</summary>
             public List<(Mesh mesh, Matrix4x4 matrix)> Context;
@@ -75,15 +68,17 @@ namespace OutlineSmoothNormalsGenerator
         // 每个顶点的初始数据。没改过的点写回时原样使用，不受归并取平均的影响。
         private Vector3[] _vertexDirections;
         private float[]   _vertexStrength;
+        private float[]   _vertexDepth;
         private int[]     _vertexToPoint;
         private int[][]   _neighbors;
         private Vector3[] _initialDirections;
         private float[]   _initialStrength;
+        private float[]   _initialDepth;
 
         public OutlineNormalEditData Data { get; private set; }
         public OutlineNormalEditView View { get; private set; }
         public OutlineNormalEditTool Tool { get; private set; }
-        public Config Settings => _request.Config;
+        public OutlineBakeConfig Settings => _request.Config;
         public Material OutlineMaterial => _request.OutlineMaterial;
         public string MeshName => _request.Mesh ? _request.Mesh.name : "";
 
@@ -107,9 +102,13 @@ namespace OutlineSmoothNormalsGenerator
         public bool CanEditStrength =>
             Settings.Strength != StrengthChannel.WithNormal || Settings.Mode != StorageMode.VertexColor;
 
+        /// <summary>选了深度偏移通道才能画。</summary>
+        public bool CanEditDepth => Settings.Depth != DepthChannel.Off;
+
         public bool DirectionChanged { get; private set; }
         public bool StrengthChanged  { get; private set; }
-        public bool HasChanges => DirectionChanged || StrengthChanged;
+        public bool DepthChanged     { get; private set; }
+        public bool HasChanges => DirectionChanged || StrengthChanged || DepthChanged;
 
         #region 进入与退出
 
@@ -153,13 +152,15 @@ namespace OutlineSmoothNormalsGenerator
             var calculated = OutlineSmoothNormalsCalculator.Calculate(_workingMesh, Settings.MergeTolerance);
             if (calculated == null || calculated.Length == 0) return false;   // 原因已由 Calculate 打印
 
-            var decoded = Decode(mesh);
+            var decoded = Settings.Decode(mesh);
             StartedFromMesh   = decoded != null &&
                                 (_request.TrustExisting || LooksLikeSmoothNormals(decoded, calculated));
             _vertexDirections = StartedFromMesh ? decoded : calculated;
             _vertexStrength   = _request.ResetStrength
                 ? StorageWriter.FullStrength(mesh.vertexCount)
-                : StorageWriter.ReadStrength(mesh, Settings.Mode, Settings.UvChannel, Settings.Strength);
+                : Settings.ReadStrength(mesh);
+            _vertexDepth      = _request.ResetDepth
+                ? new float[mesh.vertexCount] : Settings.ReadDepth(mesh);
 
             var vertices   = _sourceVertices = mesh.vertices;
             _vertexToPoint = OutlineSmoothNormalsCalculator.BuildPointMap(vertices, Settings.MergeTolerance, out int count);
@@ -168,6 +169,7 @@ namespace OutlineSmoothNormalsGenerator
             CalculatedDirections = new Vector3[count];
             _initialDirections   = new Vector3[count];
             _initialStrength     = new float[count];
+            _initialDepth        = new float[count];
             var members          = new int[count];
             for (int v = 0; v < vertices.Length; v++)
             {
@@ -176,12 +178,14 @@ namespace OutlineSmoothNormalsGenerator
                 CalculatedDirections[p]  = calculated[v];   // 同一点上的计算结果本就相同
                 _initialDirections[p]   += _vertexDirections[v];
                 _initialStrength[p]     += _vertexStrength[v];
+                _initialDepth[p]        += _vertexDepth[v];
             }
             for (int p = 0; p < count; p++)
             {
                 _initialDirections[p] = _initialDirections[p].sqrMagnitude > 1e-8f
                     ? _initialDirections[p].normalized : CalculatedDirections[p];
                 _initialStrength[p] /= members[p];
+                _initialDepth[p]    /= members[p];
             }
 
             Rotation = _request.Matrix.rotation;
@@ -191,6 +195,7 @@ namespace OutlineSmoothNormalsGenerator
             Data.hideFlags  = HideFlags.HideAndDontSave;
             Data.Directions = (Vector3[])_initialDirections.Clone();
             Data.Strength   = (float[])_initialStrength.Clone();
+            Data.Depth      = (float[])_initialDepth.Clone();
             Data.Selected   = new bool[count];
 
             View = new OutlineNormalEditView(this);
@@ -222,9 +227,6 @@ namespace OutlineSmoothNormalsGenerator
                    Mathf.Abs(Vector3.Dot(x, z)) < tolerance * scale &&
                    Mathf.Abs(Vector3.Dot(y, z)) < tolerance * scale;
         }
-
-        private Vector3[] Decode(Mesh mesh) => OutlineSmoothNormalsGeneratorWindow.DecodeSmoothNormals(
-            mesh, mesh, Settings.Mode, Settings.VcChannel, Settings.UvChannel, Settings.Space);
 
         /// <summary>
         /// 解码结果像不像平滑法线。通道里可能是 AO、贴图 UV 等，照样解得出方向，只是与表面
@@ -341,7 +343,9 @@ namespace OutlineSmoothNormalsGenerator
             bool writeStrength  = StrengthChanged || _request.ResetStrength ||
                                   Settings.Strength != StrengthChannel.WithNormal &&
                                   StorageWriter.IsStrengthUnpainted(_request.Mesh, Settings.Strength);
-            if (!writeDirection && !writeStrength) return true;
+            bool writeDepth     = DepthChanged || _request.ResetDepth ||
+                                  StorageWriter.IsDepthUnpainted(_request.Mesh, Settings.Depth);
+            if (!writeDirection && !writeStrength && !writeDepth) return true;
 
             // 编辑期间工具窗口可能已被关掉（最大化 Scene 视图也会重建它），需要时重新打开。
             var window = _request.Window
@@ -351,10 +355,8 @@ namespace OutlineSmoothNormalsGenerator
             window.ApplyNormalEdit(_request.Mesh, writeDirection, DirectionChanged, mesh =>
             {
                 if (mesh.normals.Length != mesh.vertexCount) mesh.normals = _workingMesh.normals;   // 与「生成」一致
-                if (writeDirection)
-                    StorageWriter.Write(mesh, VertexDirections(), Settings.Mode, Settings.VcChannel,
-                                        Settings.UvChannel, Settings.Space);
-                StorageWriter.WriteStrength(mesh, VertexStrength(), Settings.Mode, Settings.UvChannel, Settings.Strength);
+                if (writeDirection) Settings.WriteDirections(mesh, VertexDirections());
+                WriteScalars(mesh);
             });
             return true;
         }
@@ -381,7 +383,7 @@ namespace OutlineSmoothNormalsGenerator
             {
                 _contextObjects.Add(AddRenderer(mesh.name, mesh, matrix, _request.BaseMaterial).gameObject);
                 // 没生成过平滑法线的网格，解出来的方向是乱的，画描边只会干扰。
-                if (LooksLikeSmoothNormals(Decode(mesh), mesh.normals))
+                if (LooksLikeSmoothNormals(Settings.Decode(mesh), mesh.normals))
                     _contextObjects.Add(AddRenderer(mesh.name + " Outline", mesh, matrix, _request.OutlineMaterial).gameObject);
             }
             ShowContext = false;   // 默认隐藏：头发、衣服往往正好挡住要编辑的部位
@@ -484,13 +486,13 @@ namespace OutlineSmoothNormalsGenerator
             return scene.GetPhysicsScene().Raycast(ray.origin, ray.direction, out hit);
         }
 
-        /// <summary>热力图：强弱模式下叠在模型上，蓝 = 0（无描边），红 = 1（满宽）。</summary>
+        /// <summary>热力图：画强弱或深度偏移时叠在模型上，蓝 = 0，红 = 1。</summary>
         public bool ShowHeatmap
         {
             get => _heatmap && _heatmap.enabled;
             set
             {
-                if (!_heatmap || _heatmap.enabled == value) return;
+                if (!_heatmap) return;
                 _heatmap.enabled = value;
                 if (value) UpdateHeatmap();
                 SceneView.RepaintAll();
@@ -499,11 +501,11 @@ namespace OutlineSmoothNormalsGenerator
 
         private void UpdateHeatmap()
         {
-            var strength = VertexStrength();
-            var colors   = new Color[strength.Length];
+            var values = Tool.Mode == OutlineEditMode.Depth ? VertexDepth() : VertexStrength();
+            var colors = new Color[values.Length];
             for (int v = 0; v < colors.Length; v++)
             {
-                colors[v]   = Color.HSVToRGB((1f - strength[v]) * 0.66f, 1f, 1f);
+                colors[v]   = Color.HSVToRGB((1f - values[v]) * 0.66f, 1f, 1f);
                 colors[v].a = 0.55f;
             }
             _heatmapMesh.colors = colors;
@@ -520,17 +522,16 @@ namespace OutlineSmoothNormalsGenerator
         {
             if (!Data) return;
 
-            DirectionChanged = StrengthChanged = false;
+            DirectionChanged = StrengthChanged = DepthChanged = false;
             for (int p = 0; p < PointCount; p++)
             {
                 DirectionChanged |= Data.Directions[p] != _initialDirections[p];
                 StrengthChanged  |= Data.Strength[p]   != _initialStrength[p];
+                DepthChanged     |= Data.Depth[p]      != _initialDepth[p];
             }
 
-            StorageWriter.Write(_workingMesh, VertexDirections(), Settings.Mode, Settings.VcChannel,
-                                Settings.UvChannel, Settings.Space);
-            StorageWriter.WriteStrength(_workingMesh, VertexStrength(), Settings.Mode, Settings.UvChannel,
-                                        Settings.Strength);
+            Settings.WriteDirections(_workingMesh, VertexDirections());
+            WriteScalars(_workingMesh);
             if (ShowHeatmap) UpdateHeatmap();
             SelectionChanged();
         }
@@ -554,15 +555,62 @@ namespace OutlineSmoothNormalsGenerator
             return result;
         }
 
-        private float[] VertexStrength()
+        private float[] VertexStrength() => ToVertices(Data.Strength, _initialStrength, _vertexStrength);
+        private float[] VertexDepth()    => ToVertices(Data.Depth, _initialDepth, _vertexDepth);
+
+        private float[] ToVertices(float[] points, float[] initialPoints, float[] initialVertices)
         {
             var result = new float[_vertexToPoint.Length];
             for (int v = 0; v < result.Length; v++)
             {
                 int p = _vertexToPoint[v];
-                result[v] = Data.Strength[p] == _initialStrength[p] ? _vertexStrength[v] : Data.Strength[p];
+                result[v] = points[p] == initialPoints[p] ? initialVertices[v] : points[p];
             }
             return result;
+        }
+
+        /// <summary>
+        /// 能不能与遮罩贴图互转：要有贴图 UV。平滑法线存在 TEXCOORD0 时，那里已经不是贴图 UV 了。
+        /// </summary>
+        public bool HasTextureUv => _workingMesh.uv.Length == _workingMesh.vertexCount &&
+                                    !(Settings.Mode == StorageMode.UV && Settings.UvChannel == 0);
+
+        /// <summary>把当前强弱导出成遮罩贴图，返回有多少个点读回来与画的明显不同。</summary>
+        public int ExportStrength(string projectPath, int size, out Texture2D texture)
+        {
+            var uv       = _workingMesh.uv;
+            var strength = VertexStrength();
+            var pixels   = OutlineStrengthTexture.Rasterize(uv, _workingMesh.triangles, strength, size);
+            texture      = OutlineStrengthTexture.Save(pixels, size, projectPath);
+
+            var readBack = OutlineStrengthTexture.Sample(texture, uv);
+            var wrong    = new HashSet<int>();
+            for (int v = 0; v < uv.Length; v++)
+                if (Mathf.Abs(readBack[v] - strength[v]) > OutlineStrengthTexture.VisibleError) wrong.Add(_vertexToPoint[v]);
+            return wrong.Count;
+        }
+
+        /// <summary>用遮罩贴图的内容替换当前强弱。一个点上有多个顶点（UV 接缝）时取平均。</summary>
+        public void ImportStrength(Texture2D texture)
+        {
+            var sampled = OutlineStrengthTexture.Sample(texture, _workingMesh.uv);
+            var sum     = new float[PointCount];
+            var members = new int[PointCount];
+            for (int v = 0; v < sampled.Length; v++)
+            {
+                sum[_vertexToPoint[v]] += sampled[v];
+                members[_vertexToPoint[v]]++;
+            }
+
+            RecordUndo(LocNormalEdit.UndoImportMask);
+            for (int p = 0; p < PointCount; p++) Data.Strength[p] = sum[p] / members[p];
+            DataChanged();
+        }
+
+        private void WriteScalars(Mesh mesh)
+        {
+            Settings.WriteStrength(mesh, VertexStrength());
+            Settings.WriteDepth(mesh, VertexDepth());
         }
         #endregion
     }

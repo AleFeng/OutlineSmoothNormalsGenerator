@@ -118,3 +118,6 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Local development docs (plans, archives) - not versioned
+/LocalDocs/

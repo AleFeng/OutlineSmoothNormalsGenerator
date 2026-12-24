@@ -13,6 +13,7 @@ namespace OutlineSmoothNormalsGenerator
     ///     照着文档根本找不到。涉及：
     ///       Smooth Normal Source / Vertex Color Channel / Smooth Normal Space / Base Color Mode
     ///       Outline Strength Source / Outline Width Mask
+    ///       Outline Depth Source / Outline Depth Offset
     ///
     ///   · 其余属性 —— 英文取 Shader 声明的原名（与 Shader 源码、材质的默认显示一致），
     ///     日文用日语译名。这些属性文档里只作描述性提及，不存在「照着字面找」的问题。
@@ -25,6 +26,7 @@ namespace OutlineSmoothNormalsGenerator
     ///   _SmoothNormalSrc("Smooth Normal Source") _VCChannel("Vertex Color Channel")
     ///   _SmoothNormalSpace("Smooth Normal Space")
     ///   _OutlineStrengthSrc("Outline Strength Source") _OutlineWidthMask("Outline Width Mask")
+    ///   _OutlineDepthSrc("Outline Depth Source") _OutlineDepthOffset("Outline Depth Offset")
     ///
     /// 两个下拉的【选项】数组（BaseColorModeOptions / SmoothNormalSrcOptions）不在这里 ——
     /// 它们与 Shader 属性的浮点取值一一对应，翻译等于切断与文档的对应关系，保持英文。
@@ -49,6 +51,9 @@ namespace OutlineSmoothNormalsGenerator
 
         public static string HeaderStrength => OutlineLocale.Pick(
             "描边强弱", "Outline Strength", "アウトラインの強弱");
+
+        public static string HeaderDepth => OutlineLocale.Pick(
+            "描边深度偏移", "Outline Depth Offset", "アウトラインの深度オフセット");
 
         // ═══════════════════════════════════════════════════════════════
         //  属性标签
@@ -84,6 +89,12 @@ namespace OutlineSmoothNormalsGenerator
 
         public static string PropWidthMask => OutlineLocale.Pick(
             "Outline Width Mask", "Outline Width Mask", "Outline Width Mask");
+
+        public static string PropDepthSrc => OutlineLocale.Pick(
+            "Outline Depth Source", "Outline Depth Source", "Outline Depth Source");
+
+        public static string PropDepthOffset => OutlineLocale.Pick(
+            "Outline Depth Offset", "Outline Depth Offset", "Outline Depth Offset");
 
         public static string PropShadeColor => OutlineLocale.Pick(
             "暗部色调", "Shade Tint", "シェードティント");
@@ -247,6 +258,44 @@ namespace OutlineSmoothNormalsGenerator
             "有効にするにはサンプルシェーダーを参考に、OutlineSmoothNormals.hlsl の include より" +
             "前に #define OSN_OUTLINE_STRENGTH を追加し、Properties に _OutlineStrengthSrc と " +
             "_OutlineWidthMask を追加してください。");
+
+        public static string DepthNotEnabled => OutlineLocale.Pick(
+            "当前 Shader 没有启用深度偏移，网格上画好的深度偏移不会生效。\n" +
+            "要启用，请在 include OutlineSmoothNormals.hlsl 之前加 " +
+            "#define OSN_OUTLINE_DEPTH_OFFSET，并在 Properties 里加 _OutlineDepthSrc 与 " +
+            "_OutlineDepthOffset。",
+
+            "This shader does not enable depth offset, so depth offset painted on the mesh has " +
+            "no effect.\n" +
+            "To enable it, add #define OSN_OUTLINE_DEPTH_OFFSET before including " +
+            "OutlineSmoothNormals.hlsl, and add _OutlineDepthSrc and _OutlineDepthOffset to " +
+            "Properties.",
+
+            "このシェーダーは深度オフセットを有効にしていないため、メッシュに塗った深度" +
+            "オフセットは反映されません。\n" +
+            "有効にするには、OutlineSmoothNormals.hlsl を include する前に " +
+            "#define OSN_OUTLINE_DEPTH_OFFSET を追加し、Properties に _OutlineDepthSrc と " +
+            "_OutlineDepthOffset を追加してください。");
+
+        public static string DepthHint => OutlineLocale.Pick(
+            "把描边沿视线推远，隐藏内部线、保留外轮廓。上面的数值是画满的点推远的距离（世界单位）；" +
+            "太大时，挡在身体前面的手臂等部位也会丢失描边。",
+
+            "Pushes the outline away from the camera, hiding inner lines while keeping the " +
+            "silhouette. The value above is the distance for fully painted points, in world " +
+            "units. If it is too large, parts in front of the body such as arms lose their " +
+            "outline too.",
+
+            "アウトラインを視線方向の奥へ押し込み、内側の線を隠して外側の輪郭を残します。上の値は" +
+            "最大まで塗った点を押し込む距離（ワールド単位）です。大きすぎると、体の前にある腕などの" +
+            "アウトラインも消えます。");
+
+        public static string DepthConflict => OutlineLocale.Pick(
+            "该顶点色通道正被平滑法线的方向或描边强弱占用，读出来的不是深度偏移，请换一个通道。",
+            "This vertex color channel is used by the smooth normal direction or the outline " +
+            "strength, so what is read is not depth offset. Pick another channel.",
+            "この頂点カラーチャンネルはスムース法線の方向またはアウトラインの強弱に使われており、" +
+            "深度オフセットとして読み取れません。別のチャンネルを選んでください。");
 
         public static string StrengthMaskUvConflict => OutlineLocale.Pick(
             "遮罩贴图按 TEXCOORD0 采样，但 TEXCOORD0 正被平滑法线占用，描边会粗细错乱。" +

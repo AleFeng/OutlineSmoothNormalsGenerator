@@ -17,6 +17,9 @@
 //      OSN_ApplyOutlineOffset(...)  沿该方向外扩，得到最终裁剪坐标
 //    想支持逐顶点的描边强弱，再加一个：
 //      OSN_GetOutlineStrength(...)  取 [0,1] 强弱，乘到描边宽度上
+//    想支持逐顶点的深度偏移（隐藏内部线、保留外轮廓），再加两个：
+//      OSN_GetOutlineDepthOffset(...)    取 [0,1] 偏移量
+//      OSN_ApplyOutlineDepthOffset(...)  把描边沿视线推远
 //
 //  包内共用方：
 //    - Shader/OutlinePassCommon.hlsl        描边 Pass 模板（URP / Built-in 共用主体）
@@ -46,6 +49,7 @@
 //               uv.z        （可选）    ← 1 − 描边强弱
 //
 //  描边强弱是独立于方向的一个 [0,1] 标量，见 OSN_GetOutlineStrength。
+//  深度偏移是另一个 [0,1] 标量，只存顶点色单通道，见 OSN_GetOutlineDepthOffset。
 //
 //  ⚠ TEXCOORD 的格式在 1.7.0 变过一次：1.6.x 及更早存的是三分量 uv.xyz 原始方向。
 //    两种格式在 GPU 侧【无从分辨】—— 顶点装配会把缺失分量补 0，两分量数据
@@ -99,11 +103,18 @@
 #define OSN_STRENGTH_VC_A        4
 #define OSN_STRENGTH_MASK        5
 
+// ── 深度偏移来源：与材质 _OutlineDepthSrc 一一对应 ────────────────────
+#define OSN_DEPTH_OFF  0
+#define OSN_DEPTH_VC_R 1
+#define OSN_DEPTH_VC_G 2
+#define OSN_DEPTH_VC_B 3
+#define OSN_DEPTH_VC_A 4
+
 // ───────────────────────────────────────────────────────────────────────
 //  描边材质属性声明
 // ───────────────────────────────────────────────────────────────────────
-//  展开为描边所需的全部 6 个 uniform（启用描边强弱时为 7 个，见下）。**请把它粘进你自己的那个
-//  UnityPerMaterial 里**，而不是让本库另开一个：
+//  展开为描边所需的全部 6 个 uniform（启用描边强弱多 1 个，启用深度偏移多 2 个，见下）。
+//  **请把它粘进你自己的那个 UnityPerMaterial 里**，而不是让本库另开一个：
 //
 //    CBUFFER_START(UnityPerMaterial)
 //        float4 _BaseColor;          // ← 你自己的属性
@@ -132,10 +143,19 @@
 //
 //  遮罩贴图 _OutlineWidthMask 不在宏里：贴图不能放进 CBUFFER，由两个 Pass
 //  适配层各自声明。
+//
+//  ── 启用深度偏移 ──────────────────────────────────────────────────────
+//  同样的做法，写 #define OSN_OUTLINE_DEPTH_OFFSET，Properties 里补 _OutlineDepthSrc
+//  与 _OutlineDepthOffset。两个开关互不依赖，可以只用其中一个。
 #ifdef OSN_OUTLINE_STRENGTH
     #define OSN_OUTLINE_STRENGTH_FIELD float _OutlineStrengthSrc;
 #else
     #define OSN_OUTLINE_STRENGTH_FIELD
+#endif
+#ifdef OSN_OUTLINE_DEPTH_OFFSET
+    #define OSN_OUTLINE_DEPTH_FIELDS float _OutlineDepthSrc; float _OutlineDepthOffset;
+#else
+    #define OSN_OUTLINE_DEPTH_FIELDS
 #endif
 #define OSN_OUTLINE_MATERIAL_FIELDS \
     float4 _OutlineColor;           \
@@ -144,7 +164,8 @@
     float  _SmoothNormalSrc;        \
     float  _VCChannel;              \
     float  _SmoothNormalSpace;      \
-    OSN_OUTLINE_STRENGTH_FIELD
+    OSN_OUTLINE_STRENGTH_FIELD      \
+    OSN_OUTLINE_DEPTH_FIELDS
 
 // ───────────────────────────────────────────────────────────────────────
 //  八面体编码 —— 与 C# 侧 OutlineSmoothNormalsCodec 必须逐行一致
@@ -404,5 +425,41 @@ float4 OSN_ApplyOutlineOffset(float4 clipPos, float3 worldNormal, float width, f
     }
     return clipPos;
 }
+
+#ifdef OSN_OUTLINE_DEPTH_OFFSET
+// ───────────────────────────────────────────────────────────────────────
+//  深度偏移：把描边沿视线推远，屏幕上的位置不变
+// ───────────────────────────────────────────────────────────────────────
+//  效果是「隐藏内部线、保留外轮廓」：鼻子、衣褶处的描边被推到模型自己的表面后面，
+//  看不见了；外轮廓背后是空的，推多远都还露着。把强弱刷成 0 则会连外轮廓一起消失。
+//
+//  取 [0,1] 偏移量，乘以材质上的最大距离（世界单位）后传给下面的函数。
+//  存的是【1 - 偏移】：白色与没有顶点色（GPU 读到白色）恰好都是不偏移。
+float OSN_GetOutlineDepthOffset(float src, float4 color)
+{
+    int s = (int)round(src);
+    if (s == OSN_DEPTH_VC_R) return 1.0 - saturate(color.r);
+    if (s == OSN_DEPTH_VC_G) return 1.0 - saturate(color.g);
+    if (s == OSN_DEPTH_VC_B) return 1.0 - saturate(color.b);
+    if (s == OSN_DEPTH_VC_A) return 1.0 - saturate(color.a);
+    return 0.0;
+}
+
+//  在 OSN_ApplyOutlineOffset 之后调用。只改 clipPos.z，因此不影响描边的宽度与位置。
+//
+//  透视投影下 z = P22·zv + P23、w = -zv（zv 是视空间深度）。把 zv 减去 distance 得到新的
+//  深度，再换算回【原来的】w，化简后只剩一项：z -= P23·distance / (w + distance)。
+//  不必先由 z 反解 zv —— 反向 Z 下 P22 接近 0，那样算会丢光精度。
+//  正交投影没有透视除法，直接平移。两种情况由投影矩阵右下角区分（透视 0，正交 1）。
+//  P22 / P23 的符号随平台的深度方向变化，公式对正向、反向 Z 都成立。
+float4 OSN_ApplyOutlineDepthOffset(float4 clipPos, float distance)
+{
+    if (UNITY_MATRIX_P[3][3] < 0.5)
+        clipPos.z -= UNITY_MATRIX_P[2][3] * distance / max(max(clipPos.w, 0.0) + distance, 1e-6);
+    else
+        clipPos.z -= UNITY_MATRIX_P[2][2] * distance;
+    return clipPos;
+}
+#endif // OSN_OUTLINE_DEPTH_OFFSET
 
 #endif // OUTLINE_SMOOTH_NORMALS_INCLUDED

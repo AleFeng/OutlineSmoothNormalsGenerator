@@ -39,7 +39,8 @@ namespace OutlineSmoothNormalsGenerator
 
         // ── 方向 ──────────────────────────────────────────────────────
         public static string ModeDirection => OutlineLocale.Pick("法线方向", "Direction", "法線の方向");
-        public static string ModeStrength  => OutlineLocale.Pick("描边强弱", "Outline Strength", "アウトラインの強弱");
+        public static string ModeStrength  => OutlineLocale.Pick("描边强弱", "Strength", "強弱");
+        public static string ModeDepth     => OutlineLocale.Pick("深度偏移", "Depth Offset", "深度オフセット");
 
         public static string SelectionCount(int selected, int total) => OutlineLocale.Fmt(
             "已选 {0} / {1} 个点", "{0} / {1} points selected", "{0} / {1} 点を選択中", selected, total);
@@ -84,6 +85,37 @@ namespace OutlineSmoothNormalsGenerator
             "向相邻点的方向靠拢，可反复点击。",
             "Move towards the direction of neighboring points. Click repeatedly for more.",
             "隣り合う点の方向に近づけます。繰り返しクリックできます。");
+
+        // ── 衰减与对称 ────────────────────────────────────────────────
+        public static string ToggleFalloff => OutlineLocale.Pick("衰减", "Falloff", "減衰");
+        public static string TipFalloff => OutlineLocale.Pick(
+            "选中点周围也一起变化，沿表面由近到远逐渐减弱。\n[ ] 调整范围。",
+            "Points around the selection follow along, fading out with distance over the surface.\n" +
+            "[ ] changes the range.",
+            "選択した点の周囲も、表面に沿った距離に応じて弱まりながら一緒に変化します。\n" +
+            "[ ] で範囲を調整します。");
+        public static string FieldFalloffRadius => OutlineLocale.Pick("衰减范围", "Falloff range", "減衰の範囲");
+
+        public static string ToggleSymmetry => OutlineLocale.Pick("对称", "Symmetry", "対称");
+        public static string TipSymmetry => OutlineLocale.Pick(
+            "编辑一侧时，另一侧同步做镜像的变化。",
+            "Editing one side applies the mirrored change to the other side.",
+            "片側を編集すると、反対側にも鏡像の変化を加えます。");
+
+        public static string SymmetryPartial(int percent) => OutlineLocale.Fmt(
+            "只有 {0}% 的点在另一侧有对应点，其余的点不会同步。可换一个轴试试。",
+            "Only {0}% of the points have a counterpart on the other side. The rest are not " +
+            "mirrored. Try another axis.",
+            "反対側に対応する点があるのは {0}% だけです。残りの点は同期されません。" +
+            "別の軸も試してください。", percent);
+
+        public static string BtnMirrorSide(string axis, bool fromPositive)
+            => fromPositive ? $"+{axis} → −{axis}" : $"−{axis} → +{axis}";
+        public static string TipMirrorSide => OutlineLocale.Pick(
+            "把整整一侧的数据镜像到另一侧。只复制当前模式的那一种数据。",
+            "Mirror a whole side onto the other. Only the data of the current mode is copied.",
+            "片側全体を反対側へ鏡像コピーします。現在のモードのデータだけが対象です。");
+        public static string UndoMirror => OutlineLocale.Pick("镜像到另一侧", "Mirror to Other Side", "反対側へ鏡像コピー");
 
         public static string ToggleAim => OutlineLocale.Pick("目标点", "Target point", "ターゲット点");
         public static string TipAim => OutlineLocale.Pick(
@@ -136,9 +168,90 @@ namespace OutlineSmoothNormalsGenerator
             "現在の設定では強弱を保存する場所がありません。編集を終了し、ツールウィンドウの" +
             "「アウトライン強弱のチャンネル」で頂点カラーチャンネルを選んでから、もう一度開いてください。");
 
+        // ── 与遮罩贴图互转 ────────────────────────────────────────────
+        public static string FieldMaskSize => OutlineLocale.Pick("贴图分辨率", "Texture size", "解像度");
+        public static string BtnExportMask => OutlineLocale.Pick("导出遮罩贴图", "Export mask", "マスクを書き出し");
+        public static string TipExportMask => OutlineLocale.Pick(
+            "把当前强弱按贴图 UV 存成灰度图，供材质的 Outline Width Mask 使用。",
+            "Save the current strength as a grayscale texture laid out by the texture UV, for " +
+            "Outline Width Mask on the material.",
+            "現在の強弱をテクスチャ UV に沿ってグレースケール画像として保存します。マテリアルの " +
+            "Outline Width Mask で使えます。");
+
+        public static string FieldMask     => OutlineLocale.Pick("遮罩贴图", "Mask texture", "マスク画像");
+        public static string BtnImportMask => OutlineLocale.Pick("读入", "Import", "読み込み");
+        public static string TipImportMask => OutlineLocale.Pick(
+            "用贴图 R 通道的内容替换当前强弱，之后可以继续涂抹。",
+            "Replace the current strength with the R channel of the texture. You can keep painting " +
+            "afterwards.",
+            "テクスチャの R チャンネルの内容で現在の強弱を置き換えます。続けて塗ることもできます。");
+
+        public static string MaskNoUv => OutlineLocale.Pick(
+            "这个网格没有可用的贴图 UV（TEXCOORD0），不能与遮罩贴图互转。",
+            "This mesh has no usable texture UV (TEXCOORD0), so it cannot be converted to or from a " +
+            "mask texture.",
+            "このメッシュには使えるテクスチャ UV（TEXCOORD0）がないため、マスク画像と変換できません。");
+
+        public static string LogMaskExported(string path) => OutlineLocale.Fmt(
+            "已导出遮罩贴图：{0}\n使用时把材质的 Outline Strength Source 设为 Width Mask，再指定这张贴图。",
+            "Exported the mask texture: {0}\nTo use it, set Outline Strength Source on the material to " +
+            "Width Mask and assign this texture.",
+            "マスク画像を書き出しました：{0}\n使うには、マテリアルの Outline Strength Source を " +
+            "Width Mask にしてこの画像を割り当ててください。", path);
+
+        public static string DialogMaskTitle => OutlineLocale.Pick(
+            "贴图与画的有出入", "The texture differs from what you painted", "画像と塗った内容に差があります");
+
+        public static string DialogMaskBody(int wrong, int total) => OutlineLocale.Fmt(
+            "贴图已导出。但有 {0} / {1} 个点从贴图读回的强弱与画的明显不同，常见原因：\n\n" +
+            "· 贴图 UV 有重叠（如左右共用一半贴图），两处只能存同一个值；\n" +
+            "· 贴图分辨率不够，细小部位挤在一起。\n\n" +
+            "可以提高分辨率重新导出；UV 重叠时请改用顶点色或随法线存储。",
+
+            "The texture was exported, but {0} of {1} point(s) read back a clearly different " +
+            "strength. Common causes:\n\n" +
+            "· The texture UV overlaps (for example both sides share one half), so both places can " +
+            "only hold one value.\n" +
+            "· The resolution is too low and small parts run together.\n\n" +
+            "Try exporting at a higher resolution. If the UV overlaps, store the strength in vertex " +
+            "color or with the normal instead.",
+
+            "画像は書き出しましたが、{1} 点のうち {0} 点で、読み戻した強弱が塗った値と明らかに異なり" +
+            "ます。よくある原因：\n\n" +
+            "· テクスチャ UV が重なっている（左右で半分を共有しているなど）と、両方に同じ値しか" +
+            "保存できません。\n" +
+            "· 解像度が足りず、細かい部分が混ざっている。\n\n" +
+            "解像度を上げて書き出し直してください。UV が重なっている場合は、頂点カラーまたは法線と" +
+            "一緒の保存を使ってください。", wrong, total);
+
+        public static string UndoImportMask => OutlineLocale.Pick("读入遮罩贴图", "Import Mask Texture", "マスク画像を読み込み");
+
+        // ── 深度偏移 ──────────────────────────────────────────────────
+        public static string TipDepthTarget => OutlineLocale.Pick(
+            "0 = 不偏移，1 = 推到最远。",
+            "0 = no offset, 1 = pushed back the full distance.",
+            "0 = オフセットなし、1 = 最大距離まで押し込む。");
+
+        public static string FieldDepthDistance => OutlineLocale.Pick("最大距离", "Max distance", "最大距離");
+
+        public static string DepthBrushHelp => OutlineLocale.Pick(
+            "左键涂抹，Shift 平滑，Ctrl 恢复不偏移，[ ] 调大小。\n颜色：蓝 = 0，红 = 1（内部线消失）。",
+            "Drag to paint, Shift to smooth, Ctrl to remove the offset, [ ] to resize.\n" +
+            "Colors: blue = 0, red = 1 (inner lines disappear).",
+            "ドラッグで塗る、Shift で平滑化、Ctrl でオフセットなしに戻す、[ ] でサイズ変更。\n" +
+            "色：青 = 0、赤 = 1（内側の線が消える）。");
+
+        public static string DepthUnavailable => OutlineLocale.Pick(
+            "还没有选择存放深度偏移的通道。请退出编辑，在工具窗口的「描边深度偏移通道」里选一个顶点色通道，再重新进入。",
+            "No channel is selected for depth offset. Exit, pick a vertex color channel under " +
+            "Outline Depth Offset Channel in the tool window, then start again.",
+            "深度オフセットの保存先チャンネルが選ばれていません。編集を終了し、ツールウィンドウの" +
+            "「アウトライン深度オフセットのチャンネル」で頂点カラーチャンネルを選んでから、" +
+            "もう一度開いてください。");
+
         // Unity 撤销菜单里显示的操作名
-        public static string UndoPaint => OutlineLocale.Pick("涂抹描边强弱", "Paint Outline Strength", "アウトラインの強弱を塗る");
-        public static string UndoFill  => OutlineLocale.Pick("填充描边强弱", "Fill Outline Strength", "アウトラインの強弱を塗りつぶす");
+        public static string UndoPaint => OutlineLocale.Pick("涂抹描边", "Paint Outline", "アウトラインを塗る");
+        public static string UndoFill  => OutlineLocale.Pick("填充描边", "Fill Outline", "アウトラインを塗りつぶす");
         public static string UndoSelect => OutlineLocale.Pick("选择法线点", "Select Normal Points", "法線の点を選択");
         public static string UndoRotate => OutlineLocale.Pick("旋转法线", "Rotate Normals", "法線を回転");
         public static string UndoSet    => OutlineLocale.Pick("设置法线方向", "Set Normal Direction", "法線の方向を設定");
@@ -209,22 +322,20 @@ namespace OutlineSmoothNormalsGenerator
 
         public static string DialogOverwriteEditsBody(string meshes) => OutlineLocale.Fmt(
             "以下网格的法线方向手动修改过，继续会覆盖这些修改：\n{0}\n\n" +
-            "画好的描边强弱会保留。覆盖后仍可用「还原本次修改」退回。",
+            "画好的描边强弱与深度偏移会保留。覆盖后仍可用「还原本次修改」退回。",
 
             "The normal directions of these meshes were edited by hand, and continuing " +
             "overwrites those edits:\n{0}\n\n" +
-            "Painted outline strength is kept. You can still go back with Revert afterwards.",
+            "Painted outline strength and depth offset are kept. You can still go back with " +
+            "Revert afterwards.",
 
             "次のメッシュの法線の方向は手動で編集されています。続行すると編集内容が" +
             "上書きされます：\n{0}\n\n" +
-            "塗ったアウトラインの強弱は保持されます。上書き後も「今回の変更を元に戻す」で" +
+            "塗ったアウトラインの強弱と深度オフセットは保持されます。上書き後も「今回の変更を元に戻す」で" +
             "戻せます。", meshes);
 
         public static string BtnOverwriteEdits => OutlineLocale.Pick(
             "覆盖并生成", "Overwrite", "上書きして生成");
-
-        public static string BtnSkipEdited => OutlineLocale.Pick(
-            "跳过这些网格", "Skip these meshes", "これらをスキップ");
 
         public static string LogApplied(string mesh) => OutlineLocale.Fmt(
             "已把法线编辑应用到「{0}」。改动尚未保存，如需回退请点「还原」。",

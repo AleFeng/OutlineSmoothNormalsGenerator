@@ -3,7 +3,7 @@ using UnityEngine;
 namespace OutlineSmoothNormalsGenerator
 {
     /// <summary>
-    /// 法线编辑的可撤销状态：每个【点】的方向、强弱与选中标记。
+    /// 法线编辑的可撤销状态：每个【点】的方向、强弱、深度偏移与选中标记。
     ///
     /// 「点」是按合并容差归并后的位置，不是顶点 —— 硬边角上的多个顶点永远作为一个点
     /// 一起选、一起改，描边才不会在那里断开。
@@ -18,6 +18,9 @@ namespace OutlineSmoothNormalsGenerator
 
         /// <summary>描边强弱 [0,1]。</summary>
         public float[] Strength;
+
+        /// <summary>描边深度偏移 [0,1]，0 = 不偏移。</summary>
+        public float[] Depth;
 
         public bool[] Selected;
     }

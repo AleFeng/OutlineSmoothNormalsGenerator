@@ -52,7 +52,7 @@ Outline Smooth Normals Generator 是一款面向 `Unity` 的**编辑器工具**�
   - [📥 导入时自动烘焙](#-导入时自动烘焙)
   - [🧩 三种存储方式](#-三种存储方式)
   - [🧭 存储空间](#-存储空间)
-  - [🪄 编辑法线与描边强弱](#-编辑法线与描边强弱)
+  - [🪄 编辑法线与描边](#-编辑法线与描边)
   - [🎨 在游戏中使用描边](#-在游戏中使用描边)
   - [📖 详细文档](#-详细文档)
   - [📁 目录结构](#-目录结构)
@@ -69,7 +69,7 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 2. **烘焙进网格** —— 把平滑法线写入**顶点色 / 切线 / UV** 中的一处，不改动用于光照的原始法线。
 3. **Shader 采样外扩** —— 描边 Shader 在顶点阶段读取这条平滑法线做屏幕空间等宽偏移，得到平滑闭合的描边。
 
-整个过程在编辑器内完成，支持**实时预览、法线可视化对比、手动编辑法线与描边强弱、通道状态检查、单通道清除与会话快照还原**。
+整个过程在编辑器内完成，支持**实时预览、法线可视化对比、手动编辑法线、描边强弱与深度偏移、通道状态检查、单通道清除与会话快照还原**。
 
 ![alt text](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/tool_generate.png)
 
@@ -81,14 +81,16 @@ Outline Smooth Normals Generator 通过一套编辑器工具解决这个问题�
 | 存储空间 | 与「存进哪个通道」正交的另一维度：方向可写在**对象空间**或**切线空间**（默认切线空间）。切线空间坐标是**蒙皮不变量**，解决顶点色 / TEXCOORD 不参与蒙皮导致的 `SkinnedMeshRenderer` **描边撕裂**；不占用切线，法线贴图照常可用。 |
 | 导入时自动烘焙 | 命中规则 ——**文件名后缀**（默认 `_Outline`）与**文件夹路径**，各自可勾选、同时勾选取交集 —— 的模型在（重）导入时自动烘焙平滑法线，**非破坏性**、无需手动操作。工具窗口「导入自动烘焙」页签配置（存 `ProjectSettings/`），另有自定义命中规则 / 自定义存储两个扩展委托。 |
 | 网格健康检查 | 生成 / 烘焙前扫描并汇报缺法线、退化三角、NaN、单点重合顶点过多、未开启 Read/Write 等问题；Error 生成前二次确认，自动烘焙时自动跳过。 |
-| 法线编辑 | 在 Scene 视图的独立编辑舞台里，手动修改平滑法线的方向：旋转、平均、平滑、指向目标、复制粘贴、重置等，支持撤销。重合顶点始终一起修改，描边不会断开。 |
-| 描边强弱 | 每个顶点可单独控制描边宽度，用画刷直接涂抹，可以**刷到 0**。可存进顶点色、切线或 UV，Shader 也能读取现成的宽度遮罩贴图。 |
+| 法线编辑 | 在 Scene 视图的独立编辑舞台里，手动修改平滑法线的方向：旋转、平均、平滑、指向目标、复制粘贴、重置等，支持左右对称、衰减与撤销。重合顶点始终一起修改，描边不会断开。 |
+| 描边强弱 | 每个顶点可单独控制描边宽度，用画刷直接涂抹，可以**刷到 0**。可存进顶点色、切线或 UV，也能与宽度遮罩贴图互转。 |
+| 描边深度偏移 | 把描边沿视线推远：**隐藏鼻子、衣褶等内部线，保留外轮廓**。同样逐顶点用画刷绘制。 |
+| 模型更新后保留编辑 | 手动编辑可以存成与模型放在一起的编辑文件，模型重新导入时自动套回；重新生成时也可以选择保留。 |
 | 实时描边预览 | 内嵌预览视口，左键旋转 / 滚轮缩放 / 中键平移；实时调节描边宽度、颜色、模型光滑度 / 金属度 / 基础色与背景色。 |
 | 法线可视化对比 | 可同时叠加绘制「平滑法线」与「原始法线」线段，直观对比硬边处的方向差异，即时验证生成效果。 |
 | Scene 视图法线叠加 | 把上述两组线段画到场景中的真实对象上；`SkinnedMeshRenderer` 按**当前姿势**求值，因而可在动画播放时验证切线空间数据。顶点数多时自动抽稀，并在面板上标明采样比例。 |
 | 数据通道状态总览 | 实时显示各通道是「● 可能是平滑法线 / ▲ 可能是旧版格式 / ○ 有数据 / ✕ 空」，避免误覆盖已有的顶点色或 UV 数据。 |
 | 网格信息面板 | 一览顶点数、三角面数、SubMesh 数，以及是否含法线 / 切线 / 顶点色 / 各 UV 通道。 |
-| 数据安全 | 会**阻止对只读导入资产的假保存**，并提供「另存为独立 Mesh」一键复制可写 `.asset` 并回填到对象；另有会话快照「还原本次修改」。 |
+| 数据安全 | 会**阻止对只读导入资产的假保存**，并提供「保存到编辑文件」（模型导入时自动套回）与「另存为独立 Mesh」（一键复制可写 `.asset` 并回填到对象）；另有会话快照「还原本次修改」。 |
 | 合并容差 | 接缝顶点经 DCC 导出 / FBX 浮点截断后往往差 1e-6 量级，容差（默认 0.0001）让它们仍能正确合并。 |
 | 描边 Shader（Sample） | 按管线分别提供 URP / Built-in 两版，两 Pass（描边 + 基础 NPR 着色）+ 自定义材质面板，可切换法线来源与描边宽度模式（屏幕 / 世界空间）。 |
 | 广泛兼容 | 目标可以是场景对象（`MeshFilter` / `SkinnedMeshRenderer`），也可以是 Project 里的 Mesh / 模型 / 预制体资产；生成逻辑与渲染管线无关。 |
@@ -119,7 +121,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 这样装的是 `main` 的最新提交。**要固定版本，把 `#<tag>` 加在整条 URL 的最末尾**（必须在 `?path=` 之后）：
 
 ```
-https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.9.0
+https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.alefeng.outlinesmoothnormalsgenerator#1.10.0
 ```
 
 可用的 tag 见 [Releases](https://github.com/AleFeng/OutlineSmoothNormalsGenerator/releases)。
@@ -165,7 +167,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 ### 4. 保存
 点击左下角 **`保存`** 按钮，把修改写回 `.asset`。
 
-> ⚠️ **`.fbx` 等模型文件里的网格是只读的导入子资产** —— 写进去的数据会在下次重导入时丢失。工具会检测并阻止保存，请先点 **`⧉ 另存为独立 Mesh…`** 复制一份可写的 `.asset`。选中的是**场景对象**时它会自动替换到对象上；选中的是**资产**（Mesh / 模型 / 预制体）时只生成独立 `.asset`，请自行引用。
+> ⚠️ **`.fbx` 等模型文件里的网格是只读的导入子资产** —— 写进去的数据会在下次重导入时丢失。工具会检测并阻止直接保存，请改用 **`保存到编辑文件`**：它在模型旁生成 `.osnedits` 文件，模型每次导入都会自动套回，更新模型也不丢。也可以点 **`另存为独立 Mesh…`** 复制一份可写的 `.asset`：选中的是**场景对象**时它会自动替换到对象上；选中的是**资产**（Mesh / 模型 / 预制体）时只生成独立 `.asset`，请自行引用。
 >
 > ⚠️ 修改 `sharedMesh` 会影响所有引用该网格的对象。只想作用于单个对象时，同样用「另存为独立 Mesh」。
 
@@ -207,10 +209,10 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 
 > ⚠️ **从 `1.4.x` 升级的破坏性变更**：`1.5.0` 起存储空间默认切线空间，材质的 **Smooth Normal Space** 也随之默认 `Tangent Space`，而旧数据都是按对象空间烘的。二选一修正：**重新烘焙一次**（推荐，顺带获得蒙皮支持），或把材质该项改回 `Object Space`。走「导入时自动烘焙」的模型会自动重烘，无需干预。详见[详细文档](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#存储空间)。
 
-## 🪄 编辑法线与描边强弱
+## 🪄 编辑法线与描边
 自动计算的结果不满意时，点工具窗口里的 **`✎ 在 Scene 视图中编辑法线`**，可以直接在 Scene 视图里修改。
 
-**改方向**：选中点，拖动手柄旋转，描边随之变化。也可以平均、平滑、指向目标点或恢复为自动计算的结果。
+**改方向**：选中点，拖动手柄旋转，描边随之变化。也可以平均、平滑、指向目标点或恢复为自动计算的结果。开启**对称**后左右同步变化，开启**衰减**后周围的点一起渐变。
 
 ![编辑法线方向](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_direction.gif)
 
@@ -218,8 +220,12 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 
 ![用画刷控制描边强弱](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/edit_strength.gif)
 
-重新生成会覆盖手动修改的方向，生成前会先提醒；画好的强弱会保留。
-操作方法、强弱的存放位置与材质设置，见[详细文档](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#法线编辑)。
+**改深度偏移**：把描边沿视线推远，藏起鼻子、衣褶等内部线，外轮廓不变。
+
+![左：默认；右：使用深度偏移，内部线消失，外轮廓不变](./Packages/com.alefeng.outlinesmoothnormalsgenerator/Docs~/Images/depth_compare.png)
+
+重新生成时可以选择保留手动修改；画好的强弱与深度偏移始终保留。模型文件更新后，编辑也能自动套回。
+操作方法、数据的存放位置与材质设置，见[详细文档](Packages/com.alefeng.outlinesmoothnormalsgenerator/README.md#法线编辑)。
 
 ## 🎨 在游戏中使用描边
 从 Sample 导入对应管线的 Shader 后（两 Pass：Pass0 背面外扩描边 + Pass1 基础 NPR 着色）：
@@ -227,7 +233,7 @@ https://github.com/AleFeng/OutlineSmoothNormalsGenerator.git?path=/Packages/com.
 1. 为模型新建材质，Shader 选择 `OutlineSmoothNormalsGenerator/Outline URP`（或 `... /Outline Built-in`）。
 2. 在材质面板的 **Smooth Normal Source** 中选择与**生成时一致**的存储通道；顶点色模式还需把 **Vertex Color Channel** 设成相同的通道对。
 3. 把 **Smooth Normal Space** 设成与生成时一致的[存储空间](#-存储空间)（默认 `Tangent Space`）。⚠ 这一项选错**不会报错**，只是描边整体偏斜。
-4. 如果画过描边强弱，把 **Outline Strength Source** 设成对应的来源。
+4. 如果画过描边强弱或深度偏移，把 **Outline Strength Source**、**Outline Depth Source** 设成对应的来源。
 5. 调整描边颜色与宽度。**宽度模式**可选 **屏幕空间**（等宽，不随距离变化）或 **世界空间**（按世界单位偏移，近大远小）。
 
 `VertexNormal` 模式沿原始顶点法线外扩，即「未使用本工具」的对照效果，可直观对比。
@@ -249,6 +255,8 @@ Packages/com.alefeng.outlinesmoothnormalsgenerator/     ← 包根
 │   ├── OutlineSmoothNormalsCalculator.cs         ← 平滑法线计算（角度加权 + 容差合并）
 │   ├── OutlineSmoothNormalsCodec.cs              ← 存储格式编解码（.hlsl 的 C# 镜像）
 │   ├── StorageWriter.cs                          ← 写入顶点色 / 切线 / TEXCOORD
+│   ├── OutlineEditFile.cs                        ← 编辑文件（模型旁的 .osnedits）
+│   ├── OutlineEditSet.cs                         ← 取出手动编辑并套用到更新后的模型
 │   ├── OutlineNormalsImportProcessor.cs          ← 导入时自动烘焙
 │   ├── OutlineNormalsSettings.cs                 ← 自动烘焙配置
 │   ├── OutlineMeshValidator.cs                   ← 网格健康检查

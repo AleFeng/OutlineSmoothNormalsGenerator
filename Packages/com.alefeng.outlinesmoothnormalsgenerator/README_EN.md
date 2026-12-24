@@ -61,6 +61,10 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   ├── OutlineSmoothNormalsCalculator.cs            ← Smooth-normal core (angle-weighted + tolerance merge)
 │   ├── OutlineSmoothNormalsCodec.cs                 ← Storage-format codec (C# mirror of the .hlsl)
 │   ├── StorageWriter.cs                             ← Writes vertex color / tangent / TEXCOORD
+│   ├── OutlineBakeConfig.cs                         ← Storage settings (where and how to write)
+│   ├── OutlineMeshSession.cs                        ← Unsaved / edited state, survives recompiling
+│   ├── OutlineEditFile.cs                           ← Edit files (.osnedits next to the model)
+│   ├── OutlineEditSet.cs                            ← Extracts manual edits and applies them to an updated model
 │   ├── OutlineNormalsImportProcessor.cs             ← Auto-bake on import (AssetPostprocessor + hooks)
 │   ├── OutlineNormalsSettings.cs                    ← Auto-bake config (persisted to ProjectSettings/)
 │   ├── OutlineMeshValidator.cs                      ← Mesh health check
@@ -68,8 +72,10 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   │   ├── OutlineNormalEditStage.cs                ← The stage: enter / apply / cancel
 │   │   ├── OutlineNormalEditData.cs                 ← Undoable editing state
 │   │   ├── OutlineNormalEditTool.cs                 ← Selection, rotation handle, shortcuts
-│   │   ├── OutlineStrengthBrush.cs                  ← Outline strength brush
-│   │   ├── OutlineNormalOps.cs                      ← Direction and strength operations
+│   │   ├── OutlineStrengthBrush.cs                  ← Brush for strength and depth offset
+│   │   ├── OutlineStrengthTexture.cs                ← Converts strength to and from a mask texture
+│   │   ├── OutlineMirror.cs                         ← Symmetry
+│   │   ├── OutlineNormalOps.cs                      ← Direction, falloff and brush operations
 │   │   ├── OutlineNormalEditView.cs                 ← Drawing of segments and points
 │   │   └── OutlineNormalEditOverlay.cs              ← The editing panel in the Scene view
 │   ├── OutlineShaderGUI.cs                          ← Custom material inspector for the outline shader
@@ -79,6 +85,7 @@ com.alefeng.outlinesmoothnormalsgenerator/
 │   │   ├── LocValidator.cs                          ← Mesh health check strings
 │   │   ├── LocShaderGUI.cs                          ← Material inspector strings
 │   │   ├── LocNormalEdit.cs                         ← Normal editing strings
+│   │   ├── LocEditFile.cs                           ← Edit file and edit transfer strings
 │   │   └── LocLog.cs                                ← Console log strings + the shared prefix
 │   ├── UI/                                          ← Editor look & feel (palette / styles / draw primitives)
 │   │   ├── OutlineEditorStyles.cs                   ← The single source for the palette and every GUIStyle
@@ -124,9 +131,9 @@ They can coexist (different names), but a project has only one pipeline, so norm
 
 ## Quick Start
 
-![Quick start: pick a target → generate → orbit the preview](./Docs~/Images/quickstart.gif)
+![Quick start: pick a target → generate → orbit the preview](./Docs~/Images/quickstart_EN.gif)
 
-![The "Smooth Normal Generator" tab: control panel on the left, data channel status top-right, live outline preview bottom-right](./Docs~/Images/tool_generate.png)
+![The "Smooth Normal Generator" tab: control panel on the left, data channel status top-right, live outline preview bottom-right](./Docs~/Images/tool_generate_EN.png)
 
 ### 1. Open the Tool
 
@@ -145,7 +152,10 @@ When there are multiple meshes, the target area shows a **scrollable checkbox li
 
 ### 3. Make Sure the Mesh Is Writable
 
-If the mesh comes from a `.fbx` or other model file, it is a **read-only imported sub-asset** — anything written to it is lost on the next reimport. The tool detects this and blocks the save; click **`⧉ Duplicate to standalone Mesh…`** to make a writable `.asset`.
+If the mesh comes from a `.fbx` or other model file, it is a **read-only imported sub-asset** — anything written to it is lost on the next reimport. The tool detects this and blocks a direct save. There are two ways to keep the result:
+
+- **`Save to Edit File`** (recommended): creates an `.osnedits` file next to the model. From then on every import generates the smooth normals and puts your manual edits back. Scene references stay as they are, and nothing is lost when the model file is updated. See [Edit files](#edit-files).
+- **`Duplicate to standalone Mesh…`**: makes a writable `.asset` that is no longer tied to the model.
 
 > When a **scene object** is selected, the new `.asset` is reassigned onto the object automatically; when an **asset** (Mesh / model / prefab) is selected there is no component to write back to, so only a standalone `.asset` is created — reference it yourself. A standalone, writable `.asset` mesh is already writable — just save it in step 4, no duplication needed.
 
@@ -186,7 +196,8 @@ material's Inspector all follow. **Chinese is the default.**
   translated, and the Chinese and Japanese storage-mode buttons keep the English name alongside
   (e.g. `顶点色 / Vertex Color`, `頂点カラー / Vertex Color`).
 - In the material inspector, **`Smooth Normal Source`, `Vertex Color Channel`,
-  `Smooth Normal Space` and `Base Color Mode` show their English names in all three
+  `Smooth Normal Space`, `Base Color Mode`, `Outline Strength Source`, `Outline Width Mask`,
+  `Outline Depth Source` and `Outline Depth Offset` show their English names in all three
   languages** — all three documents point you to them by exactly those names, so translating
   them would only make them unfindable. Every other material property uses the English name
   declared in the shader, with a Japanese translation in Japanese.
@@ -225,15 +236,19 @@ Decides where each vertex's **outline strength** is stored (see [Outline Strengt
 - After enabling a vertex color channel for the first time, click Generate once to set it to full width.
 - Existing strength is **kept** when you regenerate. If that location holds data of unknown origin, you are asked whether to keep or reset it.
 
+### Left Panel · Outline Depth Offset Channel
+Decides which vertex color channel holds each vertex's **depth offset** (see [Outline Depth Offset](#outline-depth-offset) for what it does). **Off** by default. Channels used by the smooth normal or the outline strength are greyed out. Everything else works like the Outline Strength Channel.
+
 ### Left Panel · Generate
 - The **Merge Tolerance** slider (default `0.0001`; see [Merge Tolerance](#merge-tolerance)).
 - The **▶ Generate Smooth Normals** button: its label shows the current storage channel and checked count live (e.g. "→ Vertex Color ×6"); clicking it computes and writes into `sharedMesh` for every checked mesh.
 - **✎ Edit Normals in Scene View**: opens [Normal Editing](#normal-editing) for the focused mesh.
-- If any checked mesh has **manually edited directions**, you are warned before generating and can overwrite, skip those meshes, or cancel.
+- **Edit source**: pick a mesh and click **Apply edits** to move its manual edits onto the focused mesh. See [Keeping Edits After a Model Update](#keeping-edits-after-a-model-update).
+- If any checked mesh has **manually edited directions**, you are asked before generating whether to keep them, overwrite them, or cancel.
 - If the focused mesh has data problems, a **health check** card appears at the top of this region (see [Mesh Health Check](#mesh-health-check)); on errors you're asked to confirm before generating.
 
 ### Left Panel Bottom · Save
-The `↺ Revert this change`, `Save`, and `⧉ Duplicate to standalone Mesh…` buttons fixed at the bottom — see [Data Safety](#data-safety) for what they do and their caveats.
+The `↺ Revert this change`, `Save`, `Save to Edit File`, and `Duplicate to standalone Mesh…` buttons fixed at the bottom — see [Data Safety](#data-safety) for what they do and their caveats.
 
 ### Right Panel Top · Data Channel Overview
 Three cards — Vertex Color / Tangent / TEXCOORD — mark each channel's status ("has data / empty", etc.; criteria and wording in [Data Status](#data-status)). Always reflects the **focused** mesh.
@@ -247,6 +262,7 @@ The embedded live preview: **left-drag to orbit, scroll to zoom, middle-drag to 
 | | Outline Color | The outline's color. |
 | | Outline Width | `0.001–0.1`, same scale as the shader's `_OutlineWidth` — directly comparable. |
 | | Width Mode | **Screen space** (uniform width, distance-independent) / **World space** (offset in world units, shrinking with distance). |
+| | Depth offset | Appears once a depth offset channel is selected. How far fully painted points are pushed back; corresponds to `_OutlineDepthOffset` on the material. |
 | **Model** | Show Model | Turn the base model on / off (turn it off to see only the outline). |
 | | Base Color / Smoothness / Metallic | Preview material look; Smoothness and Metallic range `0–1`. |
 | **Viewport** | Background Color | Preview background color. |
@@ -339,9 +355,9 @@ Besides the direction, every vertex can store an **outline strength** from `0` t
 | --- | --- | --- | --- |
 | **With Normal** | Tangent storage: `tangent.w`; UV storage: the `z` of the same channel | The direction is stored in the tangent or a UV | UV storage takes 4 more bytes per vertex; not available when the direction is in vertex color |
 | **Vertex Color** | Any one of `R / G / B / A` | The most common choice; can also be painted in a DCC tool and imported with the FBX | One 8-bit vertex color channel |
-| **Width mask texture** | The R channel of a grayscale texture, sampled with `TEXCOORD0` | You already have a mask texture | One texture sample in the vertex stage; the tool only reads it and cannot paint it |
+| **Width mask texture** | The R channel of a grayscale texture, sampled with `TEXCOORD0` | You want to paint in an image editor, or already have a mask texture | One texture sample in the vertex stage; places with overlapping texture UV can only hold one value |
 
-Paint the first two with the brush in [Normal Editing](#normal-editing). The width is read **per vertex**, so detail depends on vertex density — a texture does not make it finer.
+Paint the first two with the brush in [Normal Editing](#normal-editing). You can also [export the result as a mask texture](#converting-to-and-from-a-mask-texture). The width is read **per vertex**, so detail depends on vertex density — a texture does not make it finer.
 
 ### Material settings
 
@@ -359,9 +375,29 @@ Paint the first two with the brush in [Normal Editing](#normal-editing). The wid
 
 ---
 
+## Outline Depth Offset
+
+**Inner lines** around the nose, folds, or hair strands can be distracting. Painting the outline strength down to `0` removes the silhouette along with them. Depth offset instead pushes the outline **away from the camera**, so it hides behind the model's own surface: inner lines disappear while the silhouette stays intact.
+
+![Left: default. Right: depth offset on the whole body — inner lines disappear, the silhouette is unchanged](./Docs~/Images/depth_compare.png)
+
+Every vertex stores an amount from `0` to `1`. Multiplied by the **maximum distance** on the material, it gives how far the outline is pushed back. Only the depth changes, not the width or the position of the outline.
+
+How to use it:
+
+1. Pick a free vertex color channel under [Outline Depth Offset Channel](#left-panel--outline-depth-offset-channel) in the tool window, and click Generate once.
+2. Enter [Normal Editing](#normal-editing), switch to Depth Offset, and paint where inner lines should go.
+3. On the material, set **Outline Depth Source** to the same channel and **Outline Depth Offset** to a suitable distance (world units, `0.1` by default).
+
+> Use a distance that just hides the inner lines. If it is too large, parts in front of the body such as arms lose their outline too.
+
+> Vertex color stores `1 − offset`, so white means no offset. Meshes that were never painted and existing materials are not affected.
+
+---
+
 ## Normal Editing
 
-When the calculated result is not what you want, edit the **direction** and the **outline strength** of the smooth normals directly in the Scene view.
+When the calculated result is not what you want, edit the **direction**, the **outline strength**, and the **depth offset** of the smooth normals directly in the Scene view.
 
 ![Selecting corners of a cube and rotating their normals; the outline follows](./Docs~/Images/edit_direction.gif)
 
@@ -370,7 +406,7 @@ When the calculated result is not what you want, edit the **direction** and the 
 1. In the tool window, click the mesh you want to edit to make it the **focus**.
 2. Click **`✎ Edit Normals in Scene View`** below Generate. The Scene view switches to an isolated editing stage (similar to Prefab Mode) that shows only this model.
 3. When done, click **`Apply`** in the panel to write back to the mesh, or **`Exit`**, where you can discard the changes.
-4. Click **`Save`** in the tool window to write to disk.
+4. Click **`Save`** in the tool window to write to disk (use **`Save to Edit File`** for meshes inside a model file).
 
 - You edit a temporary copy: the mesh is untouched until you apply, and the scene is never marked dirty.
 - Scene objects, models, prefabs, and Mesh assets can all be edited, always in the bind pose.
@@ -381,7 +417,7 @@ When the calculated result is not what you want, edit the **direction** and the 
 
 ### The editing panel
 
-![The editing panel: direction on the left, outline strength on the right](./Docs~/Images/edit_panel.png)
+![The three modes of the editing panel: Direction, Strength, and Depth Offset](./Docs~/Images/edit_panel_EN.png)
 
 ### Direction
 
@@ -401,9 +437,21 @@ Vertices at the same position are always selected and edited as **one point**, s
 
 Only visible points can be selected by default; turn on **X-Ray** to reach hidden ones.
 
+### Symmetry and falloff
+
+![Selecting one point on a sphere and rotating it: nearby points follow with distance, and the other side gets the mirrored change](./Docs~/Images/edit_symmetry.gif)
+
+| Option | What it does |
+| --- | --- |
+| **Symmetry** | Editing one side applies the mirrored change to the other side, in all three modes. Pick the axis `X` / `Y` / `Z` first; the mirror plane is placed at the origin or the model center automatically. Affected points are shown in blue |
+| `+X → −X` / `−X → +X` | Mirrors a whole side onto the other. Only the data of the current mode is copied |
+| **Falloff** | Points around the selection follow along, fading out with distance; `[` / `]` changes the range. Distance is measured over the surface, so upper and lower lips or neighboring fingers do not affect each other |
+
+If the two sides of the model are not fully symmetric, the panel shows how many points have a counterpart. The rest are not mirrored.
+
 ### Outline strength
 
-Choose an [Outline Strength Channel](#left-panel--outline-strength-channel) in the tool window before you start editing, then switch the panel to Outline Strength. The model shows a heat map: blue = `0`, red = `1`.
+Choose an [Outline Strength Channel](#left-panel--outline-strength-channel) in the tool window before you start editing, then switch the panel to Strength. The model shows a heat map: blue = `0`, red = `1`.
 
 | Action | How |
 | --- | --- |
@@ -413,16 +461,68 @@ Choose an [Outline Strength Channel](#left-panel--outline-strength-channel) in t
 | Brush size | `[` / `]`, or the slider in the panel |
 | Fill | Set the selected points (select them in Direction) or the whole mesh to the target value |
 
+### Converting to and from a mask texture
+
+At the bottom of the Strength panel you can:
+
+- **Export mask**: save the painted strength as a grayscale texture laid out by the texture UV (`TEXCOORD0`). To use it, set **Outline Strength Source** on the material to `Width Mask` and assign the texture.
+- **Import**: replace the current strength with the contents of a texture. You can keep painting afterwards.
+
+The export is read back and checked. If it reports a difference, the texture UV usually overlaps (for example both sides share one half), or the resolution is too low.
+
+### Depth offset
+
+Choose an [Outline Depth Offset Channel](#left-panel--outline-depth-offset-channel) before you start editing. It works like strength, except that a target value of `1` pushes the outline back all the way so inner lines disappear, and painting with `Ctrl` removes the offset. **Max distance** only affects the preview here; keep it equal to the material.
+
+![Painting the hair: inner lines on both sides disappear while the silhouette stays](./Docs~/Images/edit_depth.gif)
+
 ### Notes
 
-- **Regenerating overwrites manually edited directions**; you are warned first, and painted strength is kept. The "edited by hand" mark is stored with the mesh asset as a label in its `.meta` (`OSN-Edited-*`), so the warning still appears after restarting Unity.
-- Meshes inside model files (`.fbx` etc.) are read-only. After applying, use **`⧉ Duplicate to standalone Mesh…`** before saving.
+- **Regenerating asks what to do with manually edited directions**: keep them (only the other points are recalculated) or overwrite everything. Painted strength and depth offset are always kept. The "edited by hand" mark is stored with the mesh asset as a label in its `.meta` (`OSN-Edited-*`), so you are still asked after restarting Unity.
+- Meshes inside model files (`.fbx` etc.) cannot be saved directly. Use **`Save to Edit File`** or **`Duplicate to standalone Mesh…`**.
+
+---
+
+## Keeping Edits After a Model Update
+
+### Edit files
+
+After editing a mesh inside an `.fbx` or other model, click **`Save to Edit File`**. This creates `<model>.fbx.osnedits` next to the model. From then on, every import generates the smooth normals with the settings in that file and puts back the edited directions, strength, and depth offset.
+
+- **The model file is not modified**, and there is no need to duplicate the mesh or replace scene references. Delete the edit file to go back to the original.
+- Commit it together with the model. It takes effect for everyone who pulls it.
+- Moving or renaming the model inside Unity moves the edit file along with it.
+- It works whether or not [Auto-Bake on Import](#auto-bake-on-import) is enabled. If both apply to the same mesh, the edit file wins.
+- The vertex color channels used for strength and depth offset also come from the edit file and replace the same channels in the model.
+- When you select the model again, the tool picks up the storage settings used at that time.
+
+After a model update, edits are matched like this:
+
+| What changed in the model | How edits are matched |
+| --- | --- |
+| Vertices moved or proportions changed, topology unchanged | Vertex by vertex; everything is kept |
+| Vertices or faces were added or removed | By the nearest position. Points further away than 1% of the model size are not applied, and the Console lists how many |
+| The mesh was renamed | No match; the Console tells you. Change the name back to fix it |
+
+When the surface is deformed, the edited directions turn together with it.
+
+> Edit files tell meshes apart by name, so they cannot be used when a model contains meshes with the same name.
+
+### Applying edits from another mesh
+
+If you already have a standalone Mesh and want to switch to the updated model:
+
+1. Select the mesh in the new model and make it the focus. Use the same storage settings as before.
+2. In the Generate section, pick the old standalone Mesh as **Edit source** and click **Apply edits**.
+3. Save.
+
+Meshes edited with `1.9.0` can be used as the source too.
 
 ---
 
 ## Auto-Bake on Import
 
-![The "Auto-Bake On Import" tab: enable switch, match rules, storage mode, and merge tolerance; config stored under ProjectSettings/](./Docs~/Images/tool_auto.png)
+![The "Auto-Bake On Import" tab: enable switch, match rules, storage mode, and merge tolerance; config stored under ProjectSettings/](./Docs~/Images/tool_auto_EN.png)
 
 Beyond the manual workflow above, the tool can **bake automatically on import**: as soon as a model that matches the rule is (re)imported, smooth normals are written into the mesh — no need to run the tool manually, no need to duplicate a standalone Mesh.
 
@@ -529,7 +629,8 @@ The "Data Channel Overview" on the right shows each channel's status:
 | Button | Effect |
 |---|---|
 | `Save` | Writes the changes of **all checked** meshes back to their `.asset`. When a mesh isn't writable it **blocks** and explains why — never a fake success. |
-| `⧉ Duplicate to standalone Mesh…` | Copies **all checked** meshes into writable `.asset`s (a name dialog when one is checked; a folder picker + batch when several are), auto-reassigning onto scene objects. The only way out for non-writable meshes. |
+| `Save to Edit File` | For meshes inside model files: saves to the `.osnedits` file next to the model, which is applied again on every import. See [Edit files](#edit-files). |
+| `Duplicate to standalone Mesh…` | Copies **all checked** meshes into writable `.asset`s (a name dialog when one is checked; a folder picker + batch when several are), auto-reassigning onto scene objects. |
 | `↺ Revert this change` | Roll back to the state before this generate / clear. |
 
 > **This tool does not rely on Unity's Undo.** `Undo.RecordObject` does not reliably track mesh vertex data, and is entirely ineffective for immutable imported sub-assets. "Revert this change" is the tool's own session snapshot — treat it as authoritative; the snapshot is invalidated when you close the window or switch targets.
@@ -548,9 +649,10 @@ Clearing is inside each storage mode's panel (vertex color clears by channel pai
 2. In **Smooth Normal Source**, pick the **same** storage channel you used when generating (vertex color / tangent channel / `TEXCOORD0`–`TEXCOORD7`). For vertex color mode, also set **Vertex Color Channel** to the same pair used when baking.
 3. Set **Smooth Normal Space** to the same [storage space](#storage-space) you generated with (`Tangent Space` by default). ⚠ Getting this one wrong **raises no error** — the outline is simply skewed as a whole, so check it first when the outline looks off.
 4. If you painted [outline strength](#outline-strength), set **Outline Strength Source** to the matching source.
-5. Adjust outline color and width. **Width Mode** can be **screen space** (uniform width, distance-independent) or **world space** (offset in world units, shrinking with distance).
+5. If you painted [depth offset](#outline-depth-offset), set **Outline Depth Source** to the matching channel.
+6. Adjust outline color and width. **Width Mode** can be **screen space** (uniform width, distance-independent) or **world space** (offset in world units, shrinking with distance).
 
-![The material inspector: these settings must match the ones used when generating](./Docs~/Images/material_inspector.png)
+![The material inspector: these settings must match the ones used when generating](./Docs~/Images/material_inspector_EN.png)
 
 The `VertexNormal` mode extrudes along the raw vertex normals — the "without this tool" look, handy for a direct comparison.
 
@@ -647,7 +749,7 @@ Pass
 }
 ```
 
-#### Step 3 (optional): Enable outline strength
+#### Step 3 (optional): Enable outline strength and depth offset
 
 [Outline strength](#outline-strength) is **off by default** in custom shaders, and the outline is always full width. To enable it, add two things.
 
@@ -668,6 +770,18 @@ _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
 ```
 
 If you wrote your own frag, call `OSN_ClipZeroStrength(IN.strength)` at the top; otherwise single-sided surfaces with strength `0` still show the outline color from behind.
+
+[Outline depth offset](#outline-depth-offset) is off by default as well and is enabled the same way. You can use either one on its own:
+
+```hlsl
+#define OSN_OUTLINE_DEPTH_OFFSET   // goes in the same places as OSN_OUTLINE_STRENGTH
+```
+
+```shaderlab
+[Enum(Off, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4)]
+_OutlineDepthSrc ("Outline Depth Source", Float) = 0
+_OutlineDepthOffset ("Outline Depth Offset", Range(0, 1)) = 0.1
+```
 
 #### Four things you must watch out for
 
@@ -724,6 +838,13 @@ float strength = OSN_GetOutlineStrength(
 o.positionCS = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth * strength, _OutlineWidthMode);
 ```
 
+For [outline depth offset](#outline-depth-offset), add `#define OSN_OUTLINE_DEPTH_OFFSET` before the include and push the result back after extruding:
+
+```hlsl
+float push = OSN_GetOutlineDepthOffset(_OutlineDepthSrc, v.color) * _OutlineDepthOffset;
+o.positionCS = OSN_ApplyOutlineDepthOffset(o.positionCS, push);
+```
+
 ### Minimal form (storage mode hard-coded in the shader)
 
 Production projects usually settle on one storage mode project-wide. There is then no need to keep the runtime switch on the material, and therefore no need to declare 8 TEXCOORDs — just call the matching decoder, with zero branching:
@@ -777,7 +898,7 @@ float3 smoothNormalOS = OctDecode(v.uv1.xy);    // or TEXCOORD1
 
 - Smooth-normal computation is based on **vertex position merging**, tolerance default `0.0001` (see "Merge Tolerance" above).
 - Modifying `sharedMesh` affects **every** object using that mesh. To affect a single object only, duplicate it first with "Duplicate to standalone Mesh".
-- **Regenerating overwrites manually edited normal directions** (you are warned first); painted outline strength is kept.
+- **When regenerating, you can keep or overwrite manually edited normal directions**; painted outline strength and depth offset are always kept.
 - If a mesh has Mesh Compression enabled, outline strength stored in `tangent.w` is lost on save; see [Outline Strength](#outline-strength).
 - **Tangent-channel mode overwrites the mesh's original tangents**, so shaders sampling a normal map get a wrong TBN.
 - `Editor/Shader/OutlinePreview.shader` is for editor preview only — don't use it in production. If it's missing (usually an incomplete package install), the preview degrades to flat color with no outline offset.

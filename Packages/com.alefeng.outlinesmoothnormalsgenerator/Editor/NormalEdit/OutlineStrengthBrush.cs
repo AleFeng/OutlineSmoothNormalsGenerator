@@ -3,7 +3,9 @@ using UnityEngine;
 
 namespace OutlineSmoothNormalsGenerator
 {
-    /// <summary>描边强弱画刷：左键涂向目标值，Shift 平滑，Ctrl 恢复满宽，[ ] 调大小。</summary>
+    /// <summary>
+    /// 画强弱或深度偏移（取决于当前模式）：左键涂向目标值，Shift 平滑，Ctrl 恢复默认，[ ] 调大小。
+    /// </summary>
     internal sealed class OutlineStrengthBrush
     {
         private static readonly int ControlHint = "OutlineStrengthBrush".GetHashCode();
@@ -13,7 +15,19 @@ namespace OutlineSmoothNormalsGenerator
         private Vector2? _mouse;   // 光圈位置；鼠标离开窗口后为空
         private bool _strokeRecorded;
 
-        public float Target   = 0f;
+        // 两种数据各记各的目标值，切换模式时不必反复调。默认值都是「让描边消失」的那一端。
+        private float _strengthTarget = 0f, _depthTarget = 1f;
+
+        public float Target
+        {
+            get => PaintsDepth ? _depthTarget : _strengthTarget;
+            set { if (PaintsDepth) _depthTarget = value; else _strengthTarget = value; }
+        }
+
+        /// <summary>没画过时的值：强弱是满宽，深度是不偏移。</summary>
+        private float Neutral => PaintsDepth ? 0f : 1f;
+        private bool  PaintsDepth => _stage.Tool.Mode == OutlineEditMode.Depth;
+
         public float Amount   = 0.5f;
         public float Hardness = 0.5f;
 
@@ -85,14 +99,15 @@ namespace OutlineSmoothNormalsGenerator
             if (!_strokeRecorded) _stage.RecordUndo(LocNormalEdit.UndoPaint);
             _strokeRecorded = true;
 
-            var data    = _stage.Data;
+            var values  = _stage.Tool.Painted;
             var weights = OutlineNormalOps.BrushWeights(_stage.Positions, hit.point, _radius, Hardness);
             if (!_stage.View.XRay) MaskBackFacing(weights);
+            weights = _stage.Tool.Mirror?.Union(weights) ?? weights;
 
             if (e.shift)
-                OutlineNormalOps.SmoothStrength(data.Strength, weights, _stage.Neighbors, Amount);
+                OutlineNormalOps.SmoothValues(values, weights, _stage.Neighbors, Amount);
             else
-                OutlineNormalOps.PaintStrength(data.Strength, weights, EditorGUI.actionKey ? 1f : Target, Amount);
+                OutlineNormalOps.PaintValues(values, weights, EditorGUI.actionKey ? Neutral : Target, Amount);
             _stage.DataChanged();
         }
 
@@ -117,6 +132,8 @@ namespace OutlineSmoothNormalsGenerator
             Handles.color = e.shift ? OutlineEditorStyles.Accent : EditorGUI.actionKey ? OutlineEditorStyles.Success : Color.white;
             Handles.DrawWireDisc(hit.point, hit.normal, _radius, 2f);
             Handles.DrawWireDisc(hit.point, hit.normal, _radius * Hardness);
+            if (_stage.Tool.Mirror is OutlineMirror mirror)
+                Handles.DrawWireDisc(mirror.ReflectPoint(hit.point), mirror.Reflect(hit.normal), _radius);
         }
     }
 }

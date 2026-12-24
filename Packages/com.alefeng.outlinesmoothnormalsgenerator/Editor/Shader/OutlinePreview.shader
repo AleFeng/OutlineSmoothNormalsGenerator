@@ -27,6 +27,9 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
         _NormalSpace    ("Normal Space",    Float)   = 1
         // 描边强弱来源，取值与生产 Shader 的同名属性一致
         _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
+        // 深度偏移来源与最大距离，同上
+        _OutlineDepthSrc    ("Outline Depth Source", Float) = 0
+        _OutlineDepthOffset ("Outline Depth Offset", Float) = 0.1
     }
 
     SubShader
@@ -51,6 +54,7 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
             #pragma fragment frag
             #pragma multi_compile_fog
             #include "UnityCG.cginc"
+            #define OSN_OUTLINE_DEPTH_OFFSET
             #include "../../Shader/OutlineSmoothNormals.hlsl"
 
             float4 _OutlineColor;
@@ -61,6 +65,8 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
             float  _VCChannel;
             float  _NormalSpace;
             float  _OutlineStrengthSrc;
+            float  _OutlineDepthSrc;
+            float  _OutlineDepthOffset;
 
             struct appdata
             {
@@ -114,6 +120,8 @@ Shader "OutlineSmoothNormalsGenerator/OutlinePreview"
                 float4 clipPos  = UnityObjectToClipPos(v.vertex);
 
                 o.pos = OSN_ApplyOutlineOffset(clipPos, normalWS, _OutlineWidth * strength, _OutlineWidthMode);
+                o.pos = OSN_ApplyOutlineDepthOffset(
+                    o.pos, OSN_GetOutlineDepthOffset(_OutlineDepthSrc, v.color) * _OutlineDepthOffset);
                 o.strength = strength;
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;

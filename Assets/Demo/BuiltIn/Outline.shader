@@ -77,6 +77,12 @@ Shader "OutlineSmoothNormalsGenerator/Outline Built-in"
         _OutlineStrengthSrc ("Outline Strength Source", Float) = 0
         [NoScaleOffset]
         _OutlineWidthMask ("Outline Width Mask", 2D) = "white" {}
+
+        // 描边深度偏移：沿视线把描边推远，隐藏内部线、保留外轮廓。来源需与工具里选的一致。
+        // 顶点色里存的是 1 - 偏移，白色 = 不偏移；下面是推得最远时的距离（世界单位）。
+        [Enum(Off, 0, Vertex Color R, 1, Vertex Color G, 2, Vertex Color B, 3, Vertex Color A, 4)]
+        _OutlineDepthSrc ("Outline Depth Source", Float) = 0
+        _OutlineDepthOffset ("Outline Depth Offset", Range(0, 1)) = 0.1
     }
 
     SubShader
@@ -100,10 +106,11 @@ Shader "OutlineSmoothNormalsGenerator/Outline Built-in"
             #pragma fragment OSN_OutlineFrag
 
             #include "UnityCG.cginc"
-            #define OSN_OUTLINE_STRENGTH   // 启用逐顶点描边强弱，必须写在下面这行 include 之前
+            #define OSN_OUTLINE_STRENGTH       // 启用逐顶点描边强弱
+            #define OSN_OUTLINE_DEPTH_OFFSET   // 启用逐顶点深度偏移。都必须写在下面这行 include 之前
             #include "Packages/com.alefeng.outlinesmoothnormalsgenerator/Shader/OutlineSmoothNormals.hlsl"
 
-            // Built-in 没有 SRP Batcher，描边这 7 个属性直接当普通 uniform 声明即可。
+            // Built-in 没有 SRP Batcher，描边这 9 个属性直接当普通 uniform 声明即可。
             OSN_OUTLINE_MATERIAL_FIELDS
 
             // 顶点输入输出与 vert / frag 全部来自共享模板。Demo 与用户项目走的是

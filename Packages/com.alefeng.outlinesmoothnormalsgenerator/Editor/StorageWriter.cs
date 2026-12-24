@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using NormalSpace = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.NormalSpace;
 using StorageMode = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StorageMode;
+using DepthChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.DepthChannel;
 using StrengthChannel = OutlineSmoothNormalsGenerator.OutlineSmoothNormalsGeneratorWindow.StrengthChannel;
 
 namespace OutlineSmoothNormalsGenerator
@@ -315,6 +316,36 @@ namespace OutlineSmoothNormalsGenerator
                 if (s < 1f) return true;
             return false;
         }
+
+        // ═══════════════════════════════════════════════════════════════
+        //  描边深度偏移：[0,1]，0 = 不偏移，1 = 推到材质设定的最大距离
+        // ═══════════════════════════════════════════════════════════════
+        // 只存顶点色单通道，存的是【1 - 偏移】，与 Shader 的 OSN_GetOutlineDepthOffset 对应。
+        // 这样「白色 = 默认」与强弱一致，两者可以共用同一套读写与「没画过」的判断。
+
+        public static float[] ReadDepth(Mesh mesh, DepthChannel source)
+            => source == DepthChannel.Off
+                ? new float[mesh.vertexCount]
+                : Invert(ReadStrength(mesh, StorageMode.VertexColor, 0, SameChannel(source)));
+
+        public static void WriteDepth(Mesh mesh, float[] depth, DepthChannel source)
+        {
+            if (source != DepthChannel.Off)
+                WriteStrength(mesh, Invert(depth), StorageMode.VertexColor, 0, SameChannel(source));
+        }
+
+        /// <summary>该通道是否从没画过深度偏移（见 <see cref="UnpaintedByte"/>）。</summary>
+        public static bool IsDepthUnpainted(Mesh mesh, DepthChannel source)
+            => source != DepthChannel.Off && IsStrengthUnpainted(mesh, SameChannel(source));
+
+        /// <summary>该通道里是否已有会推动描边的数据，来历只能问用户。</summary>
+        public static bool HasDepthData(Mesh mesh, DepthChannel source)
+            => source != DepthChannel.Off && HasStrengthData(mesh, StorageMode.VertexColor, 0, SameChannel(source));
+
+        /// <summary>两个枚举的 R–A 取值相同。</summary>
+        private static StrengthChannel SameChannel(DepthChannel source) => (StrengthChannel)(int)source;
+
+        private static float[] Invert(float[] values) => System.Array.ConvertAll(values, v => 1f - v);
 
         /// <summary>该 TEXCOORD 通道能否按八面体方向解码（两分量，或带强弱的三分量）。</summary>
         public static bool HasOctUv(Mesh mesh, int channel)
